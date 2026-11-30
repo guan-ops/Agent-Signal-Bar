@@ -13513,6 +13513,131 @@ final class AgentSignalLightCoreTests: XCTestCase {
         XCTAssertEqual(model.displaySnapshot.sessions.map(\.signal), [.done])
     }
 
+    func testSubagentStopAfterStopKeepsDoneInStore() throws {
+        let fixture = try makeTemporaryStore()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let now = Date()
+
+        _ = try fixture.store.applySessionSignal(
+            .done, sessionID: "claude:turn", agent: "claude-code",
+            lastEvent: "Stop", updatedAt: now.addingTimeInterval(-1.5)
+        )
+        let snapshot = try fixture.store.applySessionSignal(
+            .subagentStop, sessionID: "claude:turn", agent: "claude-code",
+            lastEvent: "SubagentStop", updatedAt: now
+        )
+
+        XCTAssertEqual(snapshot.sessions.map(\.signal), [.done])
+        XCTAssertEqual(snapshot.sessions.first?.lastEvent, "Stop")
+        XCTAssertEqual(snapshot.aggregate, .done)
+        XCTAssertEqual(snapshot.recentEvents.first?.signal, .subagentStop)
+
+        let nextTurn = try fixture.store.applySessionSignal(
+            .thinking, sessionID: "claude:turn", agent: "claude-code",
+            lastEvent: "UserPromptSubmit", updatedAt: now.addingTimeInterval(0.5)
+        )
+        XCTAssertEqual(nextTurn.sessions.map(\.signal), [.thinking])
+    }
+
+    @MainActor
+    func testLateSubagentStopFromOlderStateFileStillShowsDone() throws {
+        let savedDefaults = clearSignalLightSelectionDefaults()
+        defer { restoreSignalLightSelectionDefaults(savedDefaults) }
+        let fixture = try makeTemporaryStore()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let now = Date()
+
+        try writeDocument(
+            subagentStopDocument(now: now, sessionSignal: .subagentStop, sessionEvent: "SubagentStop", events: [
+                (.subagentStop, "SubagentStop", -1),
+                (.done, "Stop", -2.5)
+            ]),
+            in: fixture.store
+        )
+
+        let model = makeMenuBarStatusModel(store: fixture.store)
+
+        XCTAssertEqual(model.displaySnapshot.sessions.map(\.signal), [.done])
+        XCTAssertEqual(model.displaySnapshot.aggregate, .done)
+    }
+
+    @MainActor
+    func testSubagentStopAfterNewWorkStillCountsAsWork() throws {
+        let savedDefaults = clearSignalLightSelectionDefaults()
+        defer { restoreSignalLightSelectionDefaults(savedDefaults) }
+        let fixture = try makeTemporaryStore()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let now = Date()
+
+        try writeDocument(
+            subagentStopDocument(now: now, sessionSignal: .subagentStop, sessionEvent: "SubagentStop", events: [
+                (.subagentStop, "SubagentStop", -1),
+                (.working, "PreToolUse", -8),
+                (.thinking, "UserPromptSubmit", -10),
+                (.done, "Stop", -20)
+            ]),
+            in: fixture.store
+        )
+
+        let model = makeMenuBarStatusModel(store: fixture.store)
+
+        XCTAssertEqual(model.displaySnapshot.sessions.map(\.signal), [.subagentStop])
+        XCTAssertEqual(model.displaySnapshot.aggregate.displayState, .active)
+    }
+
+    @MainActor
+    func testNextTurnAfterLateSubagentStopShowsWork() throws {
+        let savedDefaults = clearSignalLightSelectionDefaults()
+        defer { restoreSignalLightSelectionDefaults(savedDefaults) }
+        let fixture = try makeTemporaryStore()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let now = Date()
+
+        try writeDocument(
+            subagentStopDocument(now: now, sessionSignal: .thinking, sessionEvent: "UserPromptSubmit", events: [
+                (.thinking, "UserPromptSubmit", -0.5),
+                (.subagentStop, "SubagentStop", -3),
+                (.done, "Stop", -4.5)
+            ]),
+            in: fixture.store
+        )
+
+        let model = makeMenuBarStatusModel(store: fixture.store)
+
+        XCTAssertEqual(model.displaySnapshot.sessions.map(\.signal), [.thinking])
+        XCTAssertEqual(model.displaySnapshot.aggregate.displayState, .active)
+    }
+
+    private func subagentStopDocument(
+        now: Date,
+        sessionSignal: AgentSignal,
+        sessionEvent: String,
+        events: [(AgentSignal, String, TimeInterval)]
+    ) -> SignalStateDocument {
+        SignalStateDocument(
+            aggregate: sessionSignal,
+            updatedAt: now,
+            sessions: [
+                "claude:turn": SessionRecord(
+                    agent: "claude-code",
+                    signal: sessionSignal,
+                    lastEvent: sessionEvent,
+                    updatedAt: now.addingTimeInterval(events[0].2)
+                )
+            ],
+            events: events.enumerated().map { index, event in
+                SignalEventRecord(
+                    id: "claude-\(index)",
+                    sessionID: "claude:turn",
+                    agent: "claude-code",
+                    signal: event.0,
+                    event: event.1,
+                    updatedAt: now.addingTimeInterval(event.2)
+                )
+            }
+        )
+    }
+
     @MainActor
     func testToolDoneRecentEventClearsCurrentPermissionDisplayForSameSource() throws {
         let savedDefaults = clearSignalLightSelectionDefaults()

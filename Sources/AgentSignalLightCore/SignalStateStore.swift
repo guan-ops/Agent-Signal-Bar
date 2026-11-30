@@ -329,7 +329,11 @@ public final class SignalStateStore: @unchecked Sendable {
                     )
                 }
             default:
-                if !shouldHoldCurrentAlert {
+                // Claude Code sends SubagentStop a second or so after Stop at the end of
+                // every turn. It is not new work, so keep Done and its own expiry window.
+                let isLateSubagentStop = signal == .subagentStop
+                    && document.sessions[sessionID]?.signal.displayState == .completed
+                if !shouldHoldCurrentAlert && !isLateSubagentStop {
                     document.sessions[sessionID] = SessionRecord(
                         agent: agent ?? existingBeforePrune?.agent,
                         signal: signal,
