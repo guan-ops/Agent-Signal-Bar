@@ -43,6 +43,9 @@ enum ASB {
         /// the colors behind it stay visible. Light mode keeps the white box.
         static let glassGroupFill = dynamic(
             light: .white, dark: NSColor(calibratedWhite: 0, alpha: glassGroupDarkOpacity))
+        /// The floating light's badges stay the dark-mode group gray in every theme.
+        static let badgeFill = Color(nsColor: NSColor(calibratedWhite: 0.172, alpha: 1))
+        static let badgeStroke = Color(nsColor: NSColor(calibratedWhite: 1, alpha: 0.07))
         static let groupStroke = dynamic(
             light: NSColor(calibratedWhite: 0, alpha: 0.07), dark: NSColor(calibratedWhite: 1, alpha: 0.07))
         static let track = dynamic(
@@ -366,15 +369,17 @@ extension View {
         modifier(ASBGlassGroupBackground())
     }
 
-    /// The floating light's corner badges: an adaptive chip with a hairline and a soft
-    /// shadow, so it reads on any wallpaper in light and dark mode.
+    /// The floating light's corner badges: always the dark gray chip with a hairline and a soft
+    /// shadow, whatever the app theme, so they match the light itself. The badge content is
+    /// resolved in dark mode too, so its text and quota colors are the dark-mode ones.
     func asbBadgeBackground() -> some View {
         background(
             Circle()
-                .fill(ASB.Palette.groupFill)
-                .overlay(Circle().strokeBorder(ASB.Palette.groupStroke, lineWidth: 1))
+                .fill(ASB.Palette.badgeFill)
+                .overlay(Circle().strokeBorder(ASB.Palette.badgeStroke, lineWidth: 1))
                 .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
         )
+        .environment(\.colorScheme, .dark)
     }
 
     /// A tile nested inside a group: one subtle fill instead of per-view grays.
