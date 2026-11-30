@@ -1002,6 +1002,12 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
         window.styleMask.insert(.fullSizeContentView)
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        // An empty compact toolbar makes the title bar taller and keeps the close, minimise and
+        // zoom buttons centred in it; the Settings view draws its logo in that row.
+        let toolbar = NSToolbar(identifier: "AgentSignalBar.SettingsTitleBar")
+        toolbar.showsBaselineSeparator = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unifiedCompact
         window.isMovableByWindowBackground = false
         // Settings use a regular opaque window backing, like CodexBar. Individual
         // sidebar visual-effect views still handle their own behind-window blending.

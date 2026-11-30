@@ -56,12 +56,12 @@ final class UsageSettingsSharedUITests: XCTestCase {
                 // The shared row is at the same location in both full settings pages.
                 // Coordinates are in window points, from the inspected fixture captures. Aim well
                 // inside the row: an always-visible scroller narrows the content by about 17pt.
-                click(window, at: NSPoint(x: host.frame.width - 200, y: host.frame.height - 240))
+                click(window, at: NSPoint(x: host.frame.width - 200, y: host.frame.height - 218))
                 try await Task.sleep(for: .milliseconds(350)); host.layoutSubtreeIfNeeded()
                 let expandedHeight = documentHeight(host)
                 XCTAssertGreaterThan(expandedHeight, collapsedHeight + 50, "\(provider) must expand the mounted details state")
                 try capture(host, name: "\(provider.rawValue.lowercased())-details-\(dark ? "dark" : "light")")
-                click(window, at: NSPoint(x: host.frame.width - 200, y: host.frame.height - 240))
+                click(window, at: NSPoint(x: host.frame.width - 200, y: host.frame.height - 218))
                 try await Task.sleep(for: .milliseconds(350)); host.layoutSubtreeIfNeeded()
                 XCTAssertEqual(documentHeight(host), collapsedHeight, accuracy: 2, "The same row must collapse again")
                 window.orderOut(nil)

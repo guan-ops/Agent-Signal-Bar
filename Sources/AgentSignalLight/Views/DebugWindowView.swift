@@ -38,45 +38,9 @@ struct DebugWindowView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-                .padding(.horizontal, 18)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-                .fixedSize(horizontal: false, vertical: true)
-                .background { settingsPageBackground.ignoresSafeArea() }
-                .overlay { SettingsWindowDragRegionView() }
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(Color(nsColor: .separatorColor).opacity(0.7))
-                        .frame(height: 1 / displayScale)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-
-            HStack(spacing: 0) {
-                settingsSidebar
-                    .padding(.top, 8)
-                    .frame(width: SettingsWindowMetrics.sidebarWidth)
-                    .background {
-                        settingsSidebarBackground
-                            .ignoresSafeArea()
-                    }
-                    .overlay(alignment: .trailing) {
-                        Rectangle()
-                            .fill(Color(nsColor: .separatorColor).opacity(0.7))
-                            .frame(width: 1 / displayScale)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-
-                settingsContentArea
-                    .id(selectedSettingsTab)
-                    .background {
-                        settingsPageBackground
-                            .ignoresSafeArea()
-                    }
-            }
+        GeometryReader { proxy in
+            settingsWindowLayout(titleBarHeight: max(proxy.safeAreaInsets.top, Self.minimumTitleBarHeight))
+                .ignoresSafeArea(.container, edges: .top)
         }
         .onReceive(usageNavigation.$request) { request in
             guard let request else { return }
@@ -104,6 +68,46 @@ struct DebugWindowView: View {
         .onChange(of: model.isDebugSettingsVisible) { _, isVisible in
             if !isVisible && selectedSettingsTab == .debug {
                 selectedSettingsTab = .general
+            }
+        }
+    }
+
+    /// The title bar is transparent and the content runs under it, so the logo shares the row
+    /// with the window's close, minimise and zoom buttons, centred like a toolbar title.
+    private static let minimumTitleBarHeight: CGFloat = 28
+
+    private func settingsWindowLayout(titleBarHeight: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            header
+                .padding(.horizontal, 80)
+                .frame(maxWidth: .infinity)
+                .frame(height: titleBarHeight)
+                .background { settingsPageBackground }
+                .overlay { SettingsWindowDragRegionView() }
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(Color(nsColor: .separatorColor).opacity(0.7))
+                        .frame(height: 1 / displayScale)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+
+            HStack(spacing: 0) {
+                settingsSidebar
+                    .padding(.top, 8)
+                    .frame(width: SettingsWindowMetrics.sidebarWidth)
+                    .background { settingsSidebarBackground }
+                    .overlay(alignment: .trailing) {
+                        Rectangle()
+                            .fill(Color(nsColor: .separatorColor).opacity(0.7))
+                            .frame(width: 1 / displayScale)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+
+                settingsContentArea
+                    .id(selectedSettingsTab)
+                    .background { settingsPageBackground }
             }
         }
     }
@@ -426,7 +430,6 @@ struct DebugWindowView: View {
     }
 
     // UI 2.0: every settings font comes from the shared five-size scale.
-    private var settingsHeaderTitleFont: Font { ASB.Typeface.title }
     private var settingsTabIconFont: Font { .system(size: 12, weight: .medium) }
     private var settingsSectionTitleFont: Font { ASB.Typeface.title }
     private var settingsSubsectionTitleFont: Font { ASB.Typeface.captionStrong }
@@ -446,9 +449,12 @@ struct DebugWindowView: View {
         model.appLanguage.usesCompactLatinLayout
     }
 
+    /// The signal in the title bar is drawn at the panel size and scaled to fit the title bar row.
+    private static let titleBarSignalScale: CGFloat = 0.72
+
     private var header: some View {
         ZStack {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 TrafficSignalView(
                     snapshot: model.displaySnapshot,
                     tick: 0,
@@ -461,11 +467,11 @@ struct DebugWindowView: View {
                     allLightsOn: true,
                     effectCustomization: model.signalEffectCustomization
                 )
-                .scaleEffect(1.0)
-                .frame(width: 78, height: 30)
+                .scaleEffect(Self.titleBarSignalScale)
+                .frame(width: 78 * Self.titleBarSignalScale, height: 30 * Self.titleBarSignalScale)
 
                 Text("Agent Signal Bar")
-                    .font(settingsHeaderTitleFont)
+                    .font(ASB.Typeface.bodyStrong)
             }
             .frame(maxWidth: .infinity)
         }
