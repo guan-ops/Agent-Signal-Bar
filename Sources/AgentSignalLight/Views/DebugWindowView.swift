@@ -72,13 +72,13 @@ struct DebugWindowView: View {
         }
     }
 
-    /// The title bar is transparent and the content runs under it, so the title shares the row
+    /// The title bar is transparent and the content runs under it, so the logo shares the row
     /// with the window's close, minimise and zoom buttons.
     private static let minimumTitleBarHeight: CGFloat = 28
 
     private func settingsWindowLayout(titleBarHeight: CGFloat) -> some View {
-        // Like Outlook: the title bar and the sidebar are one slightly see-through surface, and
-        // the pages sit on a solid rounded card inset into it.
+        // Like the status bar menu: the whole window is one see-through surface, and the
+        // grouped boxes sit directly on it.
         VStack(spacing: 0) {
             header
                 .padding(.horizontal, 80)
@@ -93,28 +93,10 @@ struct DebugWindowView: View {
 
                 settingsContentArea
                     .id(selectedSettingsTab)
-                    .background { settingsContentCardColor }
-                    .clipShape(RoundedRectangle(cornerRadius: Self.contentCardRadius, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Self.contentCardRadius, style: .continuous)
-                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1 / displayScale)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(.trailing, Self.contentCardInset)
-                    .padding(.bottom, Self.contentCardInset)
             }
         }
         .background { settingsSidebarBackground }
-    }
-
-    private static let contentCardRadius: CGFloat = 10
-    private static let contentCardInset: CGFloat = 8
-
-    /// The card behind the pages: solid black in dark mode and white in light mode, so the
-    /// grouped boxes keep their contrast against it.
-    private var settingsContentCardColor: Color {
-        colorScheme == .dark ? Color(nsColor: NSColor(calibratedWhite: 0.07, alpha: 1)) : Color.white
+        .environment(\.asbGroupsUseGlass, true)
     }
 
     /// UI 2.0 sidebar: explicit accent selection, so the chosen page stays legible whether or
@@ -436,7 +418,8 @@ struct DebugWindowView: View {
 
     // UI 2.0: every settings font comes from the shared five-size scale.
     private var settingsTabIconFont: Font { .system(size: 12, weight: .medium) }
-    private var settingsSectionTitleFont: Font { ASB.Typeface.title }
+    /// Page and section titles: the same style as `ASBSection` titles on every page.
+    private var settingsSectionTitleFont: Font { ASB.Typeface.bodyStrong }
     private var settingsSubsectionTitleFont: Font { ASB.Typeface.captionStrong }
     private var settingsRowTitleFont: Font { ASB.Typeface.body }
     private var settingsControlFont: Font { ASB.Typeface.body }
@@ -454,11 +437,31 @@ struct DebugWindowView: View {
         model.appLanguage.usesCompactLatinLayout
     }
 
-    /// The window title, centred in the title bar row.
+    /// The signal in the title bar is drawn at the panel size and scaled to fit the title bar row.
+    private static let titleBarSignalScale: CGFloat = 0.72
+
+    /// The logo and the window title, centred in the title bar row.
     private var header: some View {
-        Text("Agent Signal Bar")
-            .font(ASB.Typeface.bodyStrong)
-            .frame(maxWidth: .infinity)
+        HStack(spacing: 8) {
+            TrafficSignalView(
+                snapshot: model.displaySnapshot,
+                tick: 0,
+                size: .panel,
+                layout: .horizontal,
+                style: .trafficLight,
+                macOSBreathingStrength: model.macOSBreathingStrength,
+                macOSHorizontalUsesTrafficLightSize: model.macOSHorizontalUsesTrafficLightSize,
+                trafficLightVerticalUsesMacOSSize: model.trafficLightVerticalUsesMacOSSize,
+                allLightsOn: true,
+                effectCustomization: model.signalEffectCustomization
+            )
+            .scaleEffect(Self.titleBarSignalScale)
+            .frame(width: 78 * Self.titleBarSignalScale, height: 30 * Self.titleBarSignalScale)
+
+            Text("Agent Signal Bar")
+                .font(ASB.Typeface.bodyStrong)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private var generalSettings: some View {
@@ -886,7 +889,7 @@ struct DebugWindowView: View {
                 lightDebugModeBanner
             }
 
-            ASBGroup {
+            settingsSection(model.text("当前状态", "Status")) {
                 activitySummaryCard
             }
 
@@ -978,6 +981,9 @@ struct DebugWindowView: View {
             HStack(alignment: .center, spacing: 12) {
                 Text(model.text("用量", "Usage"))
                     .font(settingsSectionTitleFont)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 2)
+                    .accessibilityAddTraits(.isHeader)
 
                 Spacer(minLength: 12)
 
@@ -2555,6 +2561,9 @@ struct DebugWindowView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(model.text("调试", "Debug"))
                 .font(settingsSectionTitleFont)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 2)
+                .accessibilityAddTraits(.isHeader)
 
             debugLoggingSection
 
@@ -3720,22 +3729,19 @@ struct DebugWindowView: View {
             .fill(solidDropdownFill)
     }
 
-    /// The window frame (title bar and sidebar): slightly see-through, so the desktop tints it a
-    /// little. Most of what shows is still the solid color. Reduce Transparency gets only that.
+    /// The window frame (title bar and sidebar): the status bar menu's see-through material.
+    /// Reduce Transparency gets a solid color instead.
     @ViewBuilder
     private var settingsSidebarBackground: some View {
         if reduceTransparency {
             solidSidebarColor
         } else {
-            SettingsGlassBackdropView(material: .sidebar)
-                .overlay { solidSidebarColor.opacity(Self.sidebarSolidOpacity) }
+            // The same system material as the status bar menu, with nothing on top of it.
+            SettingsGlassBackdropView(material: .menu)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
     }
-
-    /// How much of the solid sidebar color covers the see-through material: 0 is all material.
-    private static let sidebarSolidOpacity: Double = 0.3
 
     private var solidSidebarColor: some View {
         Color(nsColor: .windowBackgroundColor)

@@ -159,12 +159,33 @@ struct ASBGroup<Content: View>: View {
         VStack(alignment: .leading, spacing: spacing, content: content)
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ASB.Palette.groupFill, in: RoundedRectangle(cornerRadius: ASB.Radius.group, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: ASB.Radius.group, style: .continuous)
-                    .strokeBorder(ASB.Palette.groupStroke, lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
+            .asbGroupBackground()
+    }
+}
+
+/// Whether grouped boxes are drawn as glass. The Settings window sets it, because its whole
+/// window is a see-through surface like the status menu.
+private struct ASBGroupsUseGlassKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var asbGroupsUseGlass: Bool {
+        get { self[ASBGroupsUseGlassKey.self] }
+        set { self[ASBGroupsUseGlassKey.self] = newValue }
+    }
+}
+
+/// The grouped box: solid, or glass where `asbGroupsUseGlass` is on.
+private struct ASBGroupBackground: ViewModifier {
+    @Environment(\.asbGroupsUseGlass) private var useGlass
+
+    func body(content: Content) -> some View {
+        if useGlass {
+            content.modifier(ASBGlassGroupBackground())
+        } else {
+            content.asbSolidGroupBackground()
+        }
     }
 }
 
@@ -342,7 +363,7 @@ struct ASBGlassGroupBackground: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: ASB.Radius.group, style: .continuous)
         if reduceTransparency {
-            content.asbGroupBackground()
+            content.asbSolidGroupBackground()
         } else if #available(macOS 26.0, *) {
             content.glassEffect(.regular, in: shape)
         } else {
@@ -354,8 +375,14 @@ struct ASBGlassGroupBackground: ViewModifier {
 }
 
 extension View {
-    /// The grouped-box background for views that build their own padding and layout.
+    /// The grouped-box background for views that build their own padding and layout. It is
+    /// glass inside the Settings window (see `asbGroupsUseGlass`) and solid elsewhere.
     func asbGroupBackground() -> some View {
+        modifier(ASBGroupBackground())
+    }
+
+    /// The solid grouped box.
+    func asbSolidGroupBackground() -> some View {
         background(ASB.Palette.groupFill, in: RoundedRectangle(cornerRadius: ASB.Radius.group, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: ASB.Radius.group, style: .continuous)
