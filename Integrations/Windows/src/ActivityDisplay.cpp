@@ -153,6 +153,25 @@ bool supersededByCompleted(const SignalEvent &e, const QHash<QString, Completion
     return it->updatedAt >= e.updatedAt;
 }
 
+// Claude Code sends SubagentStop about a second after Stop at the end of every turn. With no
+// real work from the same source between the completion and it, it is that turn's tail, not
+// new work: it must not show Working over Done. (SignalStore keeps the session Done too; this
+// also covers state files written by an older agent-signal.exe.)
+bool isLateSubagentStop(const QString &key, const QString &signal, qint64 updatedAt, const QList<SignalEvent> &events,
+                        const QHash<QString, CompletionCutoff> &completed) {
+    if (signal != "subagent_stop") return false;
+    const auto it = completed.constFind(key);
+    if (it == completed.cend() || it->updatedAt > updatedAt) return false;
+    for (const SignalEvent &event : events) {
+        if (event.updatedAt <= it->updatedAt || event.updatedAt > updatedAt) continue;
+        if (event.signal == "subagent_stop" || displayState(event.signal) != DisplayState::Active
+            || isPassiveActive(event.signal, event.event) || event.event == "DesktopToolDone")
+            continue;
+        if (sourceKey(event) == key) return false; // the agent went back to work
+    }
+    return true;
+}
+
 bool supersededByResolving(const SessionStatus &s, const QHash<QString, qint64> &cutoffs) {
     if (isPresenceSession(s) || !resolvingSupersedes(displayState(s.signal))) return false;
     const auto it = cutoffs.constFind(sourceKey(s));
@@ -216,7 +235,9 @@ QList<SessionStatus> fallbackSessions(const QList<SignalEvent> &events, const QL
         if (latestExisting.contains(key) && latestExisting[key].updatedAt >= event.updatedAt
             && !isPresenceSession(latestExisting[key]))
             continue;
-        if (supersededByCompleted(event, completed) || supersededByResolving(event, resolving)) continue;
+        if (supersededByCompleted(event, completed) || supersededByResolving(event, resolving)
+            || isLateSubagentStop(key, event.signal, event.updatedAt, events, completed))
+            continue;
         if (!useRecentEventAsFallback(event, now)) continue;
         handled.insert(key);
         result.append(SessionStatus{"recent-activity:" + key, event.signal, event.updatedAt, event.agent, event.event});
@@ -425,7 +446,8 @@ DisplaySnapshot displaySnapshot(const SignalSnapshot &snapshot, qint64 now, cons
 
     QList<SessionStatus> sessions;
     for (const SessionStatus &s : snapshot.sessions) {
-        if (shouldIncludeStoredSession(s, now) && !supersededByCompleted(s, completed) && !supersededByResolving(s, resolving))
+        if (shouldIncludeStoredSession(s, now) && !supersededByCompleted(s, completed) && !supersededByResolving(s, resolving)
+            && !isLateSubagentStop(sourceKey(s), s.signal, s.updatedAt, visibleEvents, completed))
             sessions.append(s);
     }
     sessions += fallbackSessions(visibleEvents, sessions, completed, resolving, now);
