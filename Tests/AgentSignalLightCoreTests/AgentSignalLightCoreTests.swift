@@ -13608,6 +13608,42 @@ final class AgentSignalLightCoreTests: XCTestCase {
         XCTAssertEqual(model.displaySnapshot.aggregate.displayState, .active)
     }
 
+    @MainActor
+    func testStopInOtherClaudeSessionDoesNotHideMidTurnSubagentStop() throws {
+        let savedDefaults = clearSignalLightSelectionDefaults()
+        defer { restoreSignalLightSelectionDefaults(savedDefaults) }
+        let fixture = try makeTemporaryStore()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let now = Date()
+
+        func event(_ id: String, _ session: String, _ signal: AgentSignal, _ name: String, _ offset: TimeInterval) -> SignalEventRecord {
+            SignalEventRecord(id: id, sessionID: session, agent: "claude-code", signal: signal,
+                              event: name, updatedAt: now.addingTimeInterval(offset))
+        }
+        try writeDocument(
+            SignalStateDocument(
+                aggregate: .subagentStop,
+                updatedAt: now,
+                sessions: [
+                    "claude:a": SessionRecord(agent: "claude-code", signal: .subagentStop,
+                                              lastEvent: "SubagentStop", updatedAt: now.addingTimeInterval(-1)),
+                    "claude:b": SessionRecord(agent: "claude-code", signal: .done,
+                                              lastEvent: "Stop", updatedAt: now.addingTimeInterval(-5))
+                ],
+                events: [
+                    event("a-work", "claude:a", .working, "PreToolUse", -10),
+                    event("b-done", "claude:b", .done, "Stop", -5),
+                    event("a-subagent", "claude:a", .subagentStop, "SubagentStop", -1)
+                ]
+            ),
+            in: fixture.store
+        )
+
+        let model = makeMenuBarStatusModel(store: fixture.store)
+
+        XCTAssertEqual(model.displaySnapshot.aggregate.displayState, .active)
+    }
+
     private func subagentStopDocument(
         now: Date,
         sessionSignal: AgentSignal,
@@ -13625,7 +13661,8 @@ final class AgentSignalLightCoreTests: XCTestCase {
                     updatedAt: now.addingTimeInterval(events[0].2)
                 )
             ],
-            events: events.enumerated().map { index, event in
+            // The state file stores events oldest first; the cases list them newest first.
+            events: events.reversed().enumerated().map { index, event in
                 SignalEventRecord(
                     id: "claude-\(index)",
                     sessionID: "claude:turn",
