@@ -72,7 +72,7 @@ struct DebugWindowView: View {
         }
     }
 
-    /// The title bar is transparent and the content runs under it, so the logo shares the row
+    /// The title bar is transparent and the content runs under it, so the title shares the row
     /// with the window's close, minimise and zoom buttons.
     private static let minimumTitleBarHeight: CGFloat = 28
 
@@ -87,8 +87,9 @@ struct DebugWindowView: View {
                 .overlay { SettingsWindowDragRegionView() }
 
             HStack(spacing: 0) {
+                // Lines the first sidebar label up with the first title on the page.
                 settingsSidebar
-                    .padding(.top, 8)
+                    .padding(.top, 9)
                     .frame(width: SettingsWindowMetrics.sidebarWidth)
 
                 settingsContentArea
@@ -437,31 +438,11 @@ struct DebugWindowView: View {
         model.appLanguage.usesCompactLatinLayout
     }
 
-    /// The signal in the title bar is drawn at the panel size and scaled to fit the title bar row.
-    private static let titleBarSignalScale: CGFloat = 0.72
-
-    /// The logo and the window title, centred in the title bar row.
+    /// The window title, centred in the title bar row.
     private var header: some View {
-        HStack(spacing: 8) {
-            TrafficSignalView(
-                snapshot: model.displaySnapshot,
-                tick: 0,
-                size: .panel,
-                layout: .horizontal,
-                style: .trafficLight,
-                macOSBreathingStrength: model.macOSBreathingStrength,
-                macOSHorizontalUsesTrafficLightSize: model.macOSHorizontalUsesTrafficLightSize,
-                trafficLightVerticalUsesMacOSSize: model.trafficLightVerticalUsesMacOSSize,
-                allLightsOn: true,
-                effectCustomization: model.signalEffectCustomization
-            )
-            .scaleEffect(Self.titleBarSignalScale)
-            .frame(width: 78 * Self.titleBarSignalScale, height: 30 * Self.titleBarSignalScale)
-
-            Text("Agent Signal Bar")
-                .font(ASB.Typeface.bodyStrong)
-        }
-        .frame(maxWidth: .infinity)
+        Text("Agent Signal Bar")
+            .font(ASB.Typeface.bodyStrong)
+            .frame(maxWidth: .infinity)
     }
 
     private var generalSettings: some View {
@@ -978,18 +959,16 @@ struct DebugWindowView: View {
 
     private var usageSettings: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 12) {
-                Text(model.text("用量", "Usage"))
-                    .font(settingsSectionTitleFont)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 2)
-                    .accessibilityAddTraits(.isHeader)
-
-                Spacer(minLength: 12)
-
-                usagePlatformMenu
-            }
-            .zIndex(expandedSettingsDropdown == .usagePlatform ? 1000 : 0)
+            // The dropdown overlays the title row, so the title sits at the same height as the
+            // first title on every other page.
+            Text(model.text("用量", "Usage"))
+                .font(settingsSectionTitleFont)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 2)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .trailing) { usagePlatformMenu }
+                .zIndex(expandedSettingsDropdown == .usagePlatform ? 1000 : 0)
 
             VStack(alignment: .leading, spacing: 8) {
                 usageAccountCard
