@@ -20,6 +20,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      # docs/VERSIONING.md: the tag must equal VERSION, sit on main, follow the previous tag and
+      # raise BUILD. Fails before anything is built or a draft release is created.
+      - name: Check release tag
+        run: ./script/check_release_tag.sh "$GITHUB_REF_NAME" --main-ref origin/main
+
       - name: Select Xcode
         run: |
           DEVELOPER_DIR_PATH=""
