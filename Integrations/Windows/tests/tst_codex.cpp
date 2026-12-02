@@ -422,6 +422,14 @@ private slots:
         store.applySessionSignal("thinking", "c1", "claude-desktop", "UserPromptSubmit", t0 + 40000, t0 + 40000);
         QCOMPARE(store.readSnapshot(t0 + 40000).aggregate, QString("thinking"));
 
+        // A SubagentStop that arrives after Done has expired, with no read in between, leaves
+        // the store Idle rather than stuck on the old Done.
+        SignalStore late;
+        late.applySessionSignal("done", "c3", "claude-desktop", "Stop", t0, t0);
+        late.applySessionSignal("subagent_stop", "c3", "claude-desktop", "SubagentStop", t0 + 31000, t0 + 31000);
+        QCOMPARE(late.readSnapshot(t0 + 31000).aggregate, QString("idle"));
+        QCOMPARE(late.readSnapshot(t0 + 60000).aggregate, QString("idle"));
+
         // A state file from an older agent-signal.exe, where the late SubagentStop replaced Done.
         SignalSnapshot old;
         old.aggregate = "subagent_stop";
