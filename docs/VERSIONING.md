@@ -41,7 +41,7 @@ BUILD=25        # 内部构建号
 
 规则：
 
-- 只能升到紧接着的下一个版本（1.7.1 之后只能是 1.7.2、1.8.0 或 2.0.0），不跳号。
+- 只能升到最新标签之后紧接着的版本（1.7.1 之后只能是 1.7.2、1.8.0 或 2.0.0），不跳号，也不能比最新标签旧。
 - `BUILD` 每次发布加 1，永不清零、永不复用。Sparkle 比较的是它（macOS `CFBundleVersion`、Windows `sparkle:version`），
   版本号变了而 `BUILD` 没变，已安装的应用不会更新。
 - 标签一经推送就当作永久占用：仓库开启了不可变发布，发布过的标签即使删除也不能再用。出了问题发一个新的修订号。
@@ -90,7 +90,9 @@ git tag v1.7.2 && git push origin v1.7.2 # 标签打在 hotfix 分支上，直�
 ```
 
 仓库只允许 squash 和 rebase 合并，hotfix 的提交不会原样出现在 `main` 上，所以 `check_release_tag.sh`
-也接受位于 `hotfix/*` 分支上的标签。合并回 `main` 后，`main` 的 `VERSION` 也会变成 1.7.2，
+也接受 hotfix 标签：分支还在时看 `hotfix/*` 分支；分支删掉后，只要 `main` 的历史里有把 `VERSION` 改成
+这个版本的提交（也就是 squash 合并），重跑发布流程也能通过。hotfix 必须在下一次正式发布之前打标签，
+否则版本号比最新标签旧，检查会失败。合并回 `main` 后，`main` 的 `VERSION` 也会变成 1.7.2，
 下一次带新功能的发布照常升到 1.8.0。如果合并时 `VERSION` 或 CHANGELOG 有冲突，保留 1.7.2 这一行和更大的 `BUILD`。
 
 ## 工具
@@ -98,8 +100,8 @@ git tag v1.7.2 && git push origin v1.7.2 # 标签打在 hotfix 分支上，直�
 | 命令 | 作用 |
 | --- | --- |
 | `./script/bump_version.sh patch\|minor\|major\|X.Y.Z [--dry-run] [--date YYYY-MM-DD]` | 改 `VERSION`（`BUILD` 自动加 1），加 CHANGELOG 行，没有发布说明时生成双语模板。不提交、不打标签 |
-| `./script/check_release_tag.sh vX.Y.Z [--local] [--main-ref <ref>]` | 检查标签格式、`VERSION` 与标签一致、提交在 `main` 或 `hotfix/*` 上、紧接上一个标签、`BUILD` 更大、CHANGELOG 有记录、发布说明存在且没有 TODO |
+| `./script/check_release_tag.sh vX.Y.Z [--local] [--main-ref <ref>]` | 检查标签格式、`VERSION` 与标签一致、提交在 `main` 或 `hotfix/*` 上、紧接最新标签、`BUILD` 高于所有已有标签、CHANGELOG 有记录、发布说明存在且没有 TODO |
 | `script/test_version_scripts.py` | 上面两个脚本的回归测试，在临时 git 仓库里运行，CI 会跑 |
 
-v1.5.1 之后的所有标签都通过 `check_release_tag.sh`。更早的标签（v1.0.0–v1.5.0）早于这套规则，
-有的没有 `VERSION` 文件或 CHANGELOG 行，不再追改。
+检查以“当前最新的标签”为准，所以它只对还没被更新版本超过的标签有意义：现在的最新标签 v1.7.1 能通过，
+更早的标签有了更新版本后再检查会失败，这是预期行为。

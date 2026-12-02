@@ -178,6 +178,47 @@ class VersionScriptTests(unittest.TestCase):
         self.assertIn("is on hotfix/crash", result.stdout)
         self.assertFalse((self.root / "feature.txt").exists())
 
+    def test_stale_hotfix_after_newer_release_fails(self) -> None:
+        # 1.8.0 ships while a 1.7.2 hotfix prepared from v1.7.1 is still waiting to be tagged.
+        self.git("checkout", "-q", "-b", "hotfix/late", "v1.7.1")
+        self.release("1.7.2", 26, tag=False)
+        self.git("checkout", "-q", "main")
+        self.release("1.8.0", 26)
+        self.git("checkout", "-q", "hotfix/late")
+        result = self.check("v1.7.2", "--local")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("older than the latest release v1.8.0", result.stderr)
+        self.assertIn("BUILD must be higher than v1.8.0's BUILD=26", result.stderr)
+
+    def test_build_must_beat_every_tag_not_just_latest(self) -> None:
+        self.release("1.7.2", 30)
+        self.release("1.7.3", 26, tag=False)
+        result = self.check("v1.7.3", "--local")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("BUILD must be higher than v1.7.2's BUILD=30", result.stderr)
+
+    def test_hotfix_still_passes_after_squash_merge_and_branch_delete(self) -> None:
+        self.write("feature.txt", "unreleased\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "Unreleased feature")
+        self.git("checkout", "-q", "-b", "hotfix/crash", "v1.7.1")
+        self.release("1.7.2", 26)
+        self.git("checkout", "-q", "main")
+        self.release("1.7.2", 26, tag=False)  # the squash merge of hotfix/crash into main
+        self.git("branch", "-q", "-D", "hotfix/crash")
+        result = self.check("v1.7.2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("hotfix release already merged into main", result.stdout)
+
+    def test_hotfix_deleted_without_merge_fails(self) -> None:
+        self.git("checkout", "-q", "-b", "hotfix/lost", "v1.7.1")
+        self.release("1.7.2", 26)
+        self.git("checkout", "-q", "main")
+        self.git("branch", "-q", "-D", "hotfix/lost")
+        result = self.check("v1.7.2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not on main or a hotfix/* branch", result.stderr)
+
     def test_bump_keeps_file_modes(self) -> None:
         for name in ("VERSION", "CHANGELOG.md"):
             (self.root / name).chmod(0o644)

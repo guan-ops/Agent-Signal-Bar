@@ -6,9 +6,9 @@
 #   --main-ref <ref>                                # branch the tag must be on (default origin/main)
 #
 # Checks: the tag is vX.Y.Z; VERSION at that commit says the same version; the commit is on main
-# (or on a hotfix/* branch);
-# the version is the next patch, minor or major after the previous tag and BUILD is higher;
-# CHANGELOG.md has a row for it; docs/releases/<tag>.md exists and has no TODO left.
+# or is a hotfix release; the version is the next patch, minor or major after the latest other tag
+# and BUILD is above every other tag's; CHANGELOG.md has a row for it; docs/releases/<tag>.md
+# exists and has no TODO left.
 set -euo pipefail
 
 ROOT_DIR="${AGENT_SIGNAL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -94,54 +94,69 @@ else
   fail "BUILD at $REF is '${FILE_BUILD:-missing}', expected an integer"
 fi
 
-# 2. Released only from main, or from a hotfix/* branch (cut from the last tag, squash-merged into
-#    main afterwards; the repository allows no merge commits, so its commit never lands on main).
+# 2. Released only from main, or as a hotfix. A hotfix is cut from the last tag, tagged on its
+#    hotfix/* branch and squash-merged into main afterwards (the repository allows no merge commits),
+#    so its tagged commit never lands on main. It counts while its hotfix/* branch exists, and after
+#    that once main's history has a commit that set VERSION to this version (the squash merge), so a
+#    re-run of the release workflow still passes after the branch is deleted.
 HOTFIX_REF="$(git_ for-each-ref --contains "$COMMIT" --format='%(refname:short)' \
   refs/heads/hotfix/ refs/remotes/origin/hotfix/ | head -n 1)"
-if git_ rev-parse -q --verify "$MAIN_REF^{commit}" >/dev/null \
-  && git_ merge-base --is-ancestor "$COMMIT" "$MAIN_REF"; then
+if ! git_ rev-parse -q --verify "$MAIN_REF^{commit}" >/dev/null; then
+  fail "main ref $MAIN_REF not found (fetch it, or pass --main-ref)"
+elif git_ merge-base --is-ancestor "$COMMIT" "$MAIN_REF"; then
   ok "$REF is on $MAIN_REF"
 elif [[ -n "$HOTFIX_REF" ]]; then
   ok "$REF is on $HOTFIX_REF (hotfix release; squash-merge it into main afterwards)"
-elif ! git_ rev-parse -q --verify "$MAIN_REF^{commit}" >/dev/null; then
-  fail "main ref $MAIN_REF not found (fetch it, or pass --main-ref)"
+elif [[ -n "$(git_ log "$MAIN_REF" --format=%H -G"^VERSION=${VERSION//./\\.}\$" -- VERSION | head -n 1)" ]]; then
+  ok "$REF is a hotfix release already merged into $MAIN_REF"
 else
   fail "$REF ($COMMIT) is not on $MAIN_REF or a hotfix/* branch; tag main after the release PR is merged"
 fi
 
-# 3. Follows the previous release: the next patch/minor/major, and a higher BUILD.
-PREVIOUS=""
+# 3. Follows the latest existing release: the next patch/minor/major after the highest other tag
+#    (a stale version prepared before a newer release fails), and a BUILD above every other tag's.
+LATEST=""
+MAX_BUILD=""
+MAX_BUILD_TAG=""
 while IFS= read -r candidate; do
   [[ "$candidate" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
   [[ "$candidate" == "$TAG" ]] && continue
-  if version_lt "${candidate#v}" "$VERSION"; then
-    if [[ -z "$PREVIOUS" ]] || version_lt "${PREVIOUS#v}" "${candidate#v}"; then
-      PREVIOUS="$candidate"
-    fi
+  if [[ -z "$LATEST" ]] || version_lt "${LATEST#v}" "${candidate#v}"; then
+    LATEST="$candidate"
+  fi
+  candidate_build="$(version_at "$candidate" BUILD)"
+  if [[ "$candidate_build" =~ ^[0-9]+$ ]] && { [[ -z "$MAX_BUILD" ]] || (( candidate_build > MAX_BUILD )); }; then
+    MAX_BUILD="$candidate_build"
+    MAX_BUILD_TAG="$candidate"
   fi
 done < <(git_ tag -l 'v[0-9]*')
 
-if [[ -z "$PREVIOUS" ]]; then
-  ok "no earlier vX.Y.Z tag; first release"
+if [[ -z "$LATEST" ]]; then
+  ok "no other vX.Y.Z tag; first release"
 else
-  IFS=. read -r PMAJ PMIN PPAT <<< "${PREVIOUS#v}"
+  IFS=. read -r PMAJ PMIN PPAT <<< "${LATEST#v}"
   NEXT_PATCH="$PMAJ.$PMIN.$((PPAT + 1))"
   NEXT_MINOR="$PMAJ.$((PMIN + 1)).0"
   NEXT_MAJOR="$((PMAJ + 1)).0.0"
   case "$VERSION" in
-    "$NEXT_PATCH") ok "$PREVIOUS -> $TAG is a patch release" ;;
-    "$NEXT_MINOR") ok "$PREVIOUS -> $TAG is a minor release" ;;
-    "$NEXT_MAJOR") ok "$PREVIOUS -> $TAG is a major release" ;;
-    *) fail "$TAG skips versions after $PREVIOUS; expected v$NEXT_PATCH, v$NEXT_MINOR or v$NEXT_MAJOR" ;;
+    "$NEXT_PATCH") ok "$LATEST -> $TAG is a patch release" ;;
+    "$NEXT_MINOR") ok "$LATEST -> $TAG is a minor release" ;;
+    "$NEXT_MAJOR") ok "$LATEST -> $TAG is a major release" ;;
+    *)
+      if version_lt "$VERSION" "${LATEST#v}"; then
+        fail "$TAG is older than the latest release $LATEST; expected v$NEXT_PATCH, v$NEXT_MINOR or v$NEXT_MAJOR"
+      else
+        fail "$TAG skips versions after $LATEST; expected v$NEXT_PATCH, v$NEXT_MINOR or v$NEXT_MAJOR"
+      fi
+      ;;
   esac
-  PREVIOUS_BUILD="$(version_at "$PREVIOUS" BUILD)"
-  if [[ ! "$PREVIOUS_BUILD" =~ ^[0-9]+$ ]]; then
-    ok "$PREVIOUS has no BUILD to compare"
-  elif [[ "$FILE_BUILD" =~ ^[0-9]+$ ]] && (( FILE_BUILD > PREVIOUS_BUILD )); then
-    ok "BUILD $PREVIOUS_BUILD -> $FILE_BUILD"
-  else
-    fail "BUILD must be higher than $PREVIOUS's BUILD=$PREVIOUS_BUILD (Sparkle compares it), got '${FILE_BUILD:-missing}'"
-  fi
+fi
+if [[ -z "$MAX_BUILD" ]]; then
+  ok "no other tag has a BUILD to compare"
+elif [[ "$FILE_BUILD" =~ ^[0-9]+$ ]] && (( FILE_BUILD > MAX_BUILD )); then
+  ok "BUILD $FILE_BUILD is above every other tag (highest: $MAX_BUILD_TAG BUILD=$MAX_BUILD)"
+else
+  fail "BUILD must be higher than $MAX_BUILD_TAG's BUILD=$MAX_BUILD (updaters compare it), got '${FILE_BUILD:-missing}'"
 fi
 
 # 4. Changelog row and release notes.
