@@ -38,45 +38,9 @@ struct DebugWindowView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-                .padding(.horizontal, 18)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-                .fixedSize(horizontal: false, vertical: true)
-                .background { settingsPageBackground.ignoresSafeArea() }
-                .overlay { SettingsWindowDragRegionView() }
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(Color(nsColor: .separatorColor).opacity(0.7))
-                        .frame(height: 1 / displayScale)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-
-            HStack(spacing: 0) {
-                settingsSidebar
-                    .padding(.top, 8)
-                    .frame(width: SettingsWindowMetrics.sidebarWidth)
-                    .background {
-                        settingsSidebarBackground
-                            .ignoresSafeArea()
-                    }
-                    .overlay(alignment: .trailing) {
-                        Rectangle()
-                            .fill(Color(nsColor: .separatorColor).opacity(0.7))
-                            .frame(width: 1 / displayScale)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-
-                settingsContentArea
-                    .id(selectedSettingsTab)
-                    .background {
-                        settingsPageBackground
-                            .ignoresSafeArea()
-                    }
-            }
+        GeometryReader { proxy in
+            settingsWindowLayout(titleBarHeight: max(proxy.safeAreaInsets.top, Self.minimumTitleBarHeight))
+                .ignoresSafeArea(.container, edges: .top)
         }
         .onReceive(usageNavigation.$request) { request in
             guard let request else { return }
@@ -106,6 +70,34 @@ struct DebugWindowView: View {
                 selectedSettingsTab = .general
             }
         }
+    }
+
+    /// The title bar is transparent and the content runs under it, so the title shares the row
+    /// with the window's close, minimise and zoom buttons.
+    private static let minimumTitleBarHeight: CGFloat = 28
+
+    private func settingsWindowLayout(titleBarHeight: CGFloat) -> some View {
+        // Like the status bar menu: the whole window is one see-through surface, and the
+        // grouped boxes sit directly on it.
+        VStack(spacing: 0) {
+            header
+                .padding(.horizontal, 80)
+                .frame(maxWidth: .infinity)
+                .frame(height: titleBarHeight)
+                .overlay { SettingsWindowDragRegionView() }
+
+            HStack(spacing: 0) {
+                // Lines the first sidebar label up with the first title on the page.
+                settingsSidebar
+                    .padding(.top, 9)
+                    .frame(width: SettingsWindowMetrics.sidebarWidth)
+
+                settingsContentArea
+                    .id(selectedSettingsTab)
+            }
+        }
+        .background { settingsSidebarBackground }
+        .environment(\.asbGroupsUseGlass, true)
     }
 
     /// UI 2.0 sidebar: explicit accent selection, so the chosen page stays legible whether or
@@ -426,9 +418,9 @@ struct DebugWindowView: View {
     }
 
     // UI 2.0: every settings font comes from the shared five-size scale.
-    private var settingsHeaderTitleFont: Font { ASB.Typeface.title }
     private var settingsTabIconFont: Font { .system(size: 12, weight: .medium) }
-    private var settingsSectionTitleFont: Font { ASB.Typeface.title }
+    /// Page and section titles: the same style as `ASBSection` titles on every page.
+    private var settingsSectionTitleFont: Font { ASB.Typeface.bodyStrong }
     private var settingsSubsectionTitleFont: Font { ASB.Typeface.captionStrong }
     private var settingsRowTitleFont: Font { ASB.Typeface.body }
     private var settingsControlFont: Font { ASB.Typeface.body }
@@ -446,30 +438,11 @@ struct DebugWindowView: View {
         model.appLanguage.usesCompactLatinLayout
     }
 
+    /// The window title, centred in the title bar row.
     private var header: some View {
-        ZStack {
-            HStack(spacing: 12) {
-                TrafficSignalView(
-                    snapshot: model.displaySnapshot,
-                    tick: 0,
-                    size: .panel,
-                    layout: .horizontal,
-                    style: .trafficLight,
-                    macOSBreathingStrength: model.macOSBreathingStrength,
-                    macOSHorizontalUsesTrafficLightSize: model.macOSHorizontalUsesTrafficLightSize,
-                    trafficLightVerticalUsesMacOSSize: model.trafficLightVerticalUsesMacOSSize,
-                    allLightsOn: true,
-                    effectCustomization: model.signalEffectCustomization
-                )
-                .scaleEffect(1.0)
-                .frame(width: 78, height: 30)
-
-                Text("Agent Signal Bar")
-                    .font(settingsHeaderTitleFont)
-            }
+        Text("Agent Signal Bar")
+            .font(ASB.Typeface.bodyStrong)
             .frame(maxWidth: .infinity)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     private var generalSettings: some View {
@@ -897,7 +870,7 @@ struct DebugWindowView: View {
                 lightDebugModeBanner
             }
 
-            ASBGroup {
+            settingsSection(model.text("当前状态", "Status")) {
                 activitySummaryCard
             }
 
@@ -986,15 +959,16 @@ struct DebugWindowView: View {
 
     private var usageSettings: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 12) {
-                Text(model.text("用量", "Usage"))
-                    .font(settingsSectionTitleFont)
-
-                Spacer(minLength: 12)
-
-                usagePlatformMenu
-            }
-            .zIndex(expandedSettingsDropdown == .usagePlatform ? 1000 : 0)
+            // The dropdown overlays the title row, so the title sits at the same height as the
+            // first title on every other page.
+            Text(model.text("用量", "Usage"))
+                .font(settingsSectionTitleFont)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 2)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .trailing) { usagePlatformMenu }
+                .zIndex(expandedSettingsDropdown == .usagePlatform ? 1000 : 0)
 
             VStack(alignment: .leading, spacing: 8) {
                 usageAccountCard
@@ -2566,6 +2540,9 @@ struct DebugWindowView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(model.text("调试", "Debug"))
                 .font(settingsSectionTitleFont)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 2)
+                .accessibilityAddTraits(.isHeader)
 
             debugLoggingSection
 
@@ -3731,44 +3708,24 @@ struct DebugWindowView: View {
             .fill(solidDropdownFill)
     }
 
-    /// The sidebar: slightly see-through, so the desktop tints it a little. Most of what shows
-    /// is still the solid sidebar color. Reduce Transparency gets only the solid color.
+    /// The window frame (title bar and sidebar): the status bar menu's see-through material.
+    /// Reduce Transparency gets a solid color instead.
     @ViewBuilder
     private var settingsSidebarBackground: some View {
         if reduceTransparency {
             solidSidebarColor
         } else {
-            SettingsGlassBackdropView(material: .sidebar)
-                .overlay { solidSidebarColor.opacity(Self.sidebarSolidOpacity) }
+            // The same system material as the status bar menu, with nothing on top of it.
+            SettingsGlassBackdropView(material: .menu)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
     }
 
-    /// How much of the solid sidebar color covers the see-through material: 0 is all material.
-    private static let sidebarSolidOpacity: Double = 0.8
-
     private var solidSidebarColor: some View {
         Color(nsColor: .windowBackgroundColor)
-            .overlay { Color.white.opacity(colorScheme == .dark ? 0.12 : 0.75) }
-    }
-
-    /// The header and the page behind the grouped boxes.
-    private var settingsPageBackground: some View {
-        // CodexBar 0.56.6 links against SDK 14; SDK 26 renders the same material
-        // darker. Preserve its native material and compensate only the page tone.
-        SettingsGlassBackdropView(material: .windowBackground)
-            .overlay {
-                if #available(macOS 26.0, *) {
-                    if colorScheme == .dark {
-                        Color.white.opacity(0.04)
-                    } else {
-                        Color(nsColor: .windowBackgroundColor).opacity(0.35)
-                    }
-                }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            // Light mode stays a shade darker than the white content card.
+            .overlay { Color.white.opacity(colorScheme == .dark ? 0.12 : 0.25) }
     }
 
     private var solidControlFill: Color {
@@ -4556,7 +4513,8 @@ private struct SettingsGlassBackdropView: NSViewRepresentable {
     private func configure(_ view: NSVisualEffectView) {
         view.material = material
         view.blendingMode = .behindWindow
-        view.state = .followsWindowActiveState
+        // Stay see-through when the window is not key, like a Liquid Glass sidebar.
+        view.state = .active
     }
 
 }

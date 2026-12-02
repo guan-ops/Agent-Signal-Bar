@@ -43,6 +43,9 @@ enum ASB {
         /// the colors behind it stay visible. Light mode keeps the white box.
         static let glassGroupFill = dynamic(
             light: .white, dark: NSColor(calibratedWhite: 0, alpha: glassGroupDarkOpacity))
+        /// The floating light's badges stay the dark-mode group gray in every theme.
+        static let badgeFill = Color(nsColor: NSColor(calibratedWhite: 0.172, alpha: 1))
+        static let badgeStroke = Color(nsColor: NSColor(calibratedWhite: 1, alpha: 0.07))
         static let groupStroke = dynamic(
             light: NSColor(calibratedWhite: 0, alpha: 0.07), dark: NSColor(calibratedWhite: 1, alpha: 0.07))
         static let track = dynamic(
@@ -156,12 +159,33 @@ struct ASBGroup<Content: View>: View {
         VStack(alignment: .leading, spacing: spacing, content: content)
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ASB.Palette.groupFill, in: RoundedRectangle(cornerRadius: ASB.Radius.group, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: ASB.Radius.group, style: .continuous)
-                    .strokeBorder(ASB.Palette.groupStroke, lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
+            .asbGroupBackground()
+    }
+}
+
+/// Whether grouped boxes are drawn as glass. The Settings window sets it, because its whole
+/// window is a see-through surface like the status menu.
+private struct ASBGroupsUseGlassKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var asbGroupsUseGlass: Bool {
+        get { self[ASBGroupsUseGlassKey.self] }
+        set { self[ASBGroupsUseGlassKey.self] = newValue }
+    }
+}
+
+/// The grouped box: solid, or glass where `asbGroupsUseGlass` is on.
+private struct ASBGroupBackground: ViewModifier {
+    @Environment(\.asbGroupsUseGlass) private var useGlass
+
+    func body(content: Content) -> some View {
+        if useGlass {
+            content.modifier(ASBGlassGroupBackground())
+        } else {
+            content.asbSolidGroupBackground()
+        }
     }
 }
 
@@ -339,7 +363,7 @@ struct ASBGlassGroupBackground: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: ASB.Radius.group, style: .continuous)
         if reduceTransparency {
-            content.asbGroupBackground()
+            content.asbSolidGroupBackground()
         } else if #available(macOS 26.0, *) {
             content.glassEffect(.regular, in: shape)
         } else {
@@ -351,8 +375,14 @@ struct ASBGlassGroupBackground: ViewModifier {
 }
 
 extension View {
-    /// The grouped-box background for views that build their own padding and layout.
+    /// The grouped-box background for views that build their own padding and layout. It is
+    /// glass inside the Settings window (see `asbGroupsUseGlass`) and solid elsewhere.
     func asbGroupBackground() -> some View {
+        modifier(ASBGroupBackground())
+    }
+
+    /// The solid grouped box.
+    func asbSolidGroupBackground() -> some View {
         background(ASB.Palette.groupFill, in: RoundedRectangle(cornerRadius: ASB.Radius.group, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: ASB.Radius.group, style: .continuous)
@@ -366,15 +396,17 @@ extension View {
         modifier(ASBGlassGroupBackground())
     }
 
-    /// The floating light's corner badges: an adaptive chip with a hairline and a soft
-    /// shadow, so it reads on any wallpaper in light and dark mode.
+    /// The floating light's corner badges: always the dark gray chip with a hairline and a soft
+    /// shadow, whatever the app theme, so they match the light itself. The badge content is
+    /// resolved in dark mode too, so its text and quota colors are the dark-mode ones.
     func asbBadgeBackground() -> some View {
         background(
             Circle()
-                .fill(ASB.Palette.groupFill)
-                .overlay(Circle().strokeBorder(ASB.Palette.groupStroke, lineWidth: 1))
+                .fill(ASB.Palette.badgeFill)
+                .overlay(Circle().strokeBorder(ASB.Palette.badgeStroke, lineWidth: 1))
                 .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
         )
+        .environment(\.colorScheme, .dark)
     }
 
     /// A tile nested inside a group: one subtle fill instead of per-view grays.
