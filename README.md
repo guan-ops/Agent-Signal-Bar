@@ -84,8 +84,8 @@ The floating signal and the settings pages are captures of the v1.7.1 app UI; th
     <td align="center" width="50%"><strong>Usage</strong></td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/assets/settings-activity-en.png?v=20261203-1"><img src="docs/assets/settings-activity-en.png?v=20261203-1" alt="Agent Signal Bar Activity page showing a demo Codex CLI session and recent events" width="100%"></a></td>
-    <td align="center"><a href="docs/assets/settings-usage-en.png?v=20261203-1"><img src="docs/assets/settings-usage-en.png?v=20261203-1" alt="Agent Signal Bar Usage page showing Codex quota, reset credits, and model token counts, estimated costs, and shares" width="100%"></a></td>
+    <td align="center"><a href="docs/assets/settings-activity-en.png?v=20261203-2"><img src="docs/assets/settings-activity-en.png?v=20261203-2" alt="Agent Signal Bar Activity page showing a demo Codex CLI session and recent events" width="100%"></a></td>
+    <td align="center"><a href="docs/assets/settings-usage-en.png?v=20261203-2"><img src="docs/assets/settings-usage-en.png?v=20261203-2" alt="Agent Signal Bar Usage page showing Codex quota, reset credits, and model token counts, estimated costs, and shares" width="100%"></a></td>
   </tr>
 </table>
 

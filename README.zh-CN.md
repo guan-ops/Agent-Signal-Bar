@@ -84,8 +84,8 @@ Agent Signal Bar 把本地 AI Agent 活动转换成一套简单的红黄绿灯�
     <td align="center" width="50%"><strong>用量</strong></td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/assets/settings-activity-zh-CN.png?v=20261203-1"><img src="docs/assets/settings-activity-zh-CN.png?v=20261203-1" alt="显示 Codex CLI 演示会话和最近事件的 Agent Signal Bar 运行页" width="100%"></a></td>
-    <td align="center"><a href="docs/assets/settings-usage-zh-CN.png?v=20261203-1"><img src="docs/assets/settings-usage-zh-CN.png?v=20261203-1" alt="显示 Codex 额度、限额重置额度和模型 Token 数量、估算费用和占比的 Agent Signal Bar 用量页" width="100%"></a></td>
+    <td align="center"><a href="docs/assets/settings-activity-zh-CN.png?v=20261203-2"><img src="docs/assets/settings-activity-zh-CN.png?v=20261203-2" alt="显示 Codex CLI 演示会话和最近事件的 Agent Signal Bar 运行页" width="100%"></a></td>
+    <td align="center"><a href="docs/assets/settings-usage-zh-CN.png?v=20261203-2"><img src="docs/assets/settings-usage-zh-CN.png?v=20261203-2" alt="显示 Codex 额度、限额重置额度和模型 Token 数量、估算费用和占比的 Agent Signal Bar 用量页" width="100%"></a></td>
   </tr>
 </table>
 
