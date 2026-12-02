@@ -206,6 +206,14 @@ SignalSnapshot SignalStore::applySessionSignal(const QString &signal, const QStr
     } else if (signal == "done") {
         if (!m_sessions.contains(sessionID) || !preserveAgainstCompleted(m_sessions.value(sessionID).signal))
             m_sessions.insert(sessionID, record(signal));
+    } else if (signal == "subagent_stop" && existing && displayState(existing->signal) == DisplayState::Completed) {
+        // Claude Code sends SubagentStop about a second after Stop at the end of every turn (a
+        // background helper finishing). A subagent ending never starts work, so the finished
+        // session stays Done instead of showing Working for 30 s and then dropping to Idle.
+        // The event is still listed. If that Done has already expired (pruned just above), no
+        // session is left to keep: settle the aggregate as a read would, so it becomes Idle
+        // instead of keeping the old Done with nothing left to clear it.
+        updateAggregateAfterPruning(pruneResult);
     } else if (!holdCurrentAlert) {
         m_sessions.insert(sessionID, record(signal));
     }

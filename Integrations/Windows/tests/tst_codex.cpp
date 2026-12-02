@@ -404,6 +404,48 @@ private slots:
         QCOMPARE(display::displaySnapshot(alert.readSnapshot(hour), hour).aggregate, QString("working"));
     }
 
+    // Claude Code ends every turn with Stop and then, about a second later, SubagentStop.
+    // The late SubagentStop must not turn the finished session back to Working.
+    void subagentStopAfterStopKeepsDone() {
+        const qint64 t0 = 1'800'000'000'000;
+        SignalStore store;
+        store.applySessionSignal("working", "c1", "claude-desktop", "PreToolUse:Bash", t0, t0);
+        store.applySessionSignal("done", "c1", "claude-desktop", "Stop", t0 + 1000, t0 + 1000);
+        store.applySessionSignal("subagent_stop", "c1", "claude-desktop", "SubagentStop", t0 + 2500, t0 + 2500);
+        const SignalSnapshot snap = store.readSnapshot(t0 + 3000);
+        QCOMPARE(snap.aggregate, QString("done"));
+        QCOMPARE(display::displaySnapshot(snap, t0 + 3000).aggregate, QString("done"));
+        QCOMPARE(snap.recentEvents.first().signal, QString("subagent_stop")); // still listed
+        // Done lasts its own 30 s from Stop, then the light goes idle.
+        QCOMPARE(display::displaySnapshot(store.readSnapshot(t0 + 32000), t0 + 32000).aggregate, QString("idle"));
+        // The next turn still lights up.
+        store.applySessionSignal("thinking", "c1", "claude-desktop", "UserPromptSubmit", t0 + 40000, t0 + 40000);
+        QCOMPARE(store.readSnapshot(t0 + 40000).aggregate, QString("thinking"));
+
+        // A SubagentStop that arrives after Done has expired, with no read in between, leaves
+        // the store Idle rather than stuck on the old Done.
+        SignalStore late;
+        late.applySessionSignal("done", "c3", "claude-desktop", "Stop", t0, t0);
+        late.applySessionSignal("subagent_stop", "c3", "claude-desktop", "SubagentStop", t0 + 31000, t0 + 31000);
+        QCOMPARE(late.readSnapshot(t0 + 31000).aggregate, QString("idle"));
+        QCOMPARE(late.readSnapshot(t0 + 60000).aggregate, QString("idle"));
+
+        // A state file from an older agent-signal.exe, where the late SubagentStop replaced Done.
+        SignalSnapshot old;
+        old.aggregate = "subagent_stop";
+        old.sessions = {SessionStatus{"c1", "subagent_stop", t0 + 2500, "claude-desktop", "SubagentStop"}};
+        old.recentEvents = {SignalEvent{"e3", "c1", "claude-desktop", "subagent_stop", "SubagentStop", t0 + 2500},
+                            SignalEvent{"e2", "c1", "claude-desktop", "done", "Stop", t0 + 1000},
+                            SignalEvent{"e1", "c1", "claude-desktop", "working", "PreToolUse:Bash", t0}};
+        QCOMPARE(display::displaySnapshot(old, t0 + 3000).aggregate, QString("done"));
+
+        // A subagent finishing while the main agent works still counts as work.
+        SignalStore working;
+        working.applySessionSignal("working", "c2", "claude-code", "PreToolUse:Task", t0, t0);
+        working.applySessionSignal("subagent_stop", "c2", "claude-code", "SubagentStop", t0 + 1000, t0 + 1000);
+        QCOMPARE(working.readSnapshot(t0 + 1000).aggregate, QString("subagent_stop"));
+    }
+
     void claudeAdapterMatchesSwiftGolden() {
         QFile file(QStringLiteral(CLAUDE_PAYLOADS_PATH));
         QVERIFY(file.open(QIODevice::ReadOnly));
