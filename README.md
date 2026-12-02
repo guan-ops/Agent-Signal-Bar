@@ -68,13 +68,13 @@ The green **Code → Download ZIP** button downloads source code, not an app ins
     <td align="center" width="37%"><strong>Simple menu</strong></td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/assets/floating-signal-light.png?v=20260908-1"><img src="docs/assets/floating-signal-light.png?v=20260908-1" alt="Floating Agent Signal Bar light with quota, active-agent, and token badges" width="180"></a></td>
+    <td align="center"><a href="docs/assets/floating-signal-light.png?v=20261203-1"><img src="docs/assets/floating-signal-light.png?v=20261203-1" alt="Floating Agent Signal Bar light with quota, active-agent, and token badges" width="180"></a></td>
     <td align="center"><a href="docs/assets/menu-bar-panel-detailed-en.png?v=20260908-1"><img src="docs/assets/menu-bar-panel-detailed-en.png?v=20260908-1" alt="Detailed Agent Signal Bar menu with a demo Codex account, quota, and token history" width="100%"></a></td>
     <td align="center"><a href="docs/assets/menu-bar-simple-en.png?v=20260908-1"><img src="docs/assets/menu-bar-simple-en.png?v=20260908-1" alt="Simple Agent Signal Bar menu with demo Codex quota, token history, and quick actions" width="100%"></a></td>
   </tr>
 </table>
 
-These are captures of the v1.6.0 app UI with synthetic demo data. Screenshots use Dark appearance; settings use Liquid Glass with the Standard effect. The floating signal stays above your desktop, follows the menu bar state, and supports dragging, free resizing, size presets, horizontal or vertical layouts, and compact session and usage popovers.
+The floating signal and the settings pages are captures of the v1.7.1 app UI; the two menu captures are from v1.6.0. All use synthetic demo data and Dark appearance. The floating signal stays above your desktop, follows the menu bar state, and supports dragging, free resizing, size presets, horizontal or vertical layouts, and compact session and usage popovers.
 
 ### Activity and usage
 
@@ -84,8 +84,8 @@ These are captures of the v1.6.0 app UI with synthetic demo data. Screenshots us
     <td align="center" width="50%"><strong>Usage</strong></td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/assets/settings-activity-en.png?v=20260908-1"><img src="docs/assets/settings-activity-en.png?v=20260908-1" alt="Agent Signal Bar Activity page showing a demo Codex CLI session and recent events" width="100%"></a></td>
-    <td align="center"><a href="docs/assets/settings-usage-en.png?v=20260908-1"><img src="docs/assets/settings-usage-en.png?v=20260908-1" alt="Agent Signal Bar Usage page showing Codex quota, reset credits, and model token counts, estimated costs, and shares" width="100%"></a></td>
+    <td align="center"><a href="docs/assets/settings-activity-en.png?v=20261203-2"><img src="docs/assets/settings-activity-en.png?v=20261203-2" alt="Agent Signal Bar Activity page showing a demo Codex CLI session and recent events" width="100%"></a></td>
+    <td align="center"><a href="docs/assets/settings-usage-en.png?v=20261203-2"><img src="docs/assets/settings-usage-en.png?v=20261203-2" alt="Agent Signal Bar Usage page showing Codex quota, reset credits, and model token counts, estimated costs, and shares" width="100%"></a></td>
   </tr>
 </table>
 
@@ -104,7 +104,7 @@ All account, activity, quota, and token values shown are synthetic. The demo ema
   </tr>
 </table>
 
-Both styles support horizontal and vertical layouts. You can also tune blink speed, breathing strength, per-state effects, color theme, Liquid Glass appearance, and completion or warning sounds—including the bundled New Zealand crossing sounds.
+Both styles support horizontal and vertical layouts. You can also tune blink speed, breathing strength, per-state effects, color theme, and completion or warning sounds—including the bundled New Zealand crossing sounds.
 
 ## What you get
 
