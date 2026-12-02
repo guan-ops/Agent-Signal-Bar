@@ -142,6 +142,17 @@ Window {
         }
     }
 
+    // FloatingSignalLampView (macOS): a black backing at 96 % under the lamp's own 88 % housing,
+    // so the floating light is all but opaque and the desktop does not show through it.
+    Rectangle {
+        x: lamp.x
+        y: lamp.y
+        width: lamp.width
+        height: lamp.height
+        radius: 8 * lamp.diameter / 16
+        color: Qt.rgba(0, 0, 0, 0.96)
+    }
+
     TrafficSignal {
         id: lamp
         x: win.edgeOutset
@@ -179,7 +190,7 @@ Window {
         }
     }
 
-    // asbBadgeBackground: a 24 px circle in the group fill with a hairline and a soft shadow;
+    // asbBadgeBackground: a 24 px circle in the dark badge fill (every theme) with a hairline and a soft shadow;
     // badgeFontSize shrinks the bold digits as the text grows. A click opens the badge's panel;
     // a drag (FloatingSignalInfoBadgeDragView: 3 px threshold) moves it to another corner.
     component Badge: Item {
@@ -187,7 +198,7 @@ Window {
         property string kind // info | quota | token
         readonly property string corner: win.resolvedCorner(kind)
         property alias text: label.text
-        property color textColor: Theme.text
+        property color textColor: Theme.badgeText
         property point dragOffset: Qt.point(0, 0)
         property bool dragging: false
         signal clicked()
@@ -207,8 +218,8 @@ Window {
         Rectangle {
             anchors.fill: parent
             radius: width / 2
-            color: Theme.groupFill
-            border.color: Theme.groupStroke
+            color: Theme.badgeFill
+            border.color: Theme.badgeStroke
             border.width: 1
         }
         AsbText {
@@ -267,14 +278,14 @@ Window {
         visible: win.quotaVisible
         kind: "quota"
         text: win.quotaData ? win.quotaData.badgeText : "76%"
-        textColor: Theme.toneForeground(win.quotaData ? win.quotaData.badgeTone : "positive")
+        textColor: Theme.badgeToneForeground(win.quotaData ? win.quotaData.badgeTone : "positive")
         onClicked: win.togglePanel("quota", corner)
     }
     Badge {
         visible: win.tokenVisible
         kind: "token"
         text: win.tokenUsage ? win.tokenUsage.badgeText : "--"
-        textColor: Theme.accent
+        textColor: Theme.badgeAccent
         onClicked: win.togglePanel("token", corner)
     }
 

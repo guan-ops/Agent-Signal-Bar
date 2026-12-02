@@ -15,24 +15,39 @@ SettingsPage {
     readonly property var usage: App.liveData ? (App.usage[page.claude ? "claude" : "codex"] || null)
                                               : (page.claude ? null : Demo.usage(Theme.t))
 
-    RowLayout {
+    // The page title in the section-title style (body size, semibold, secondary). The platform
+    // picker overlaps the row's right side instead of setting its height, so this title sits at
+    // the same height as the first title on every other page.
+    Item {
         Layout.fillWidth: true
+        implicitHeight: usageTitle.implicitHeight
         AsbText {
+            id: usageTitle
+            anchors.left: parent.left
+            anchors.right: usageControls.left
+            anchors.verticalCenter: parent.verticalCenter
             text: Theme.t("用量", "Usage")
-            font.pixelSize: Theme.titleSize
-            font.weight: Font.DemiBold
-            Layout.fillWidth: true
+            strong: true
+            secondary: true
         }
-        StatusPill {
-            visible: App.liveData && !page.claude && page.codexLive === null
-            text: Theme.t("账号与额度为演示数据", "Account & quota: demo data")
-            tone: "caution"
-        }
-        Dropdown {
-            key: "usagePlatform"
-            icon: page.claude ? "sparkles" : "terminal"
-            pickerWidth: 124
-            options: [{ value: "codex", label: "Codex" }, { value: "claude", label: "Claude" }]
+        Row {
+            id: usageControls
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Theme.s
+            StatusPill {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: App.liveData && !page.claude && page.codexLive === null
+                text: Theme.t("账号与额度为演示数据", "Account & quota: demo data")
+                tone: "caution"
+            }
+            Dropdown {
+                anchors.verticalCenter: parent.verticalCenter
+                key: "usagePlatform"
+                icon: page.claude ? "sparkles" : "terminal"
+                pickerWidth: 124
+                options: [{ value: "codex", label: "Codex" }, { value: "claude", label: "Claude" }]
+            }
         }
     }
 
