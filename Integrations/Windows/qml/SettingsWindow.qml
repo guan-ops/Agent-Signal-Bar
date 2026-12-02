@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import QtQuick.Window
 import AgentSignal
 
-// The main settings window (DebugWindowView): lamp header, sidebar, one page per tab.
+// The main settings window (DebugWindowView): sidebar and one page per tab.
 Window {
     id: win
     property string page: "activity"
@@ -52,32 +52,12 @@ Window {
         color: Theme.windowBg
     }
 
+    // No header row (macOS puts the logo and the name in its title bar): on Windows the native
+    // title bar already shows the app icon and "Agent Signal Bar" at its left, as Windows 11
+    // apps do. The space goes to the pages.
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
-
-        // Header: all-lights-on lamp and the product name.
-        Item {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 56
-            RowLayout {
-                anchors.centerIn: parent
-                spacing: 12
-                TrafficSignal {
-                    layout: "horizontal"
-                    allLightsOn: true
-                    diameter: 16
-                    padX: 7
-                    padY: 7
-                }
-                AsbText {
-                    text: "Agent Signal Bar"
-                    font.pixelSize: Theme.titleSize
-                    font.weight: Font.DemiBold
-                }
-            }
-        }
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.separator }
 
         RowLayout {
             Layout.fillWidth: true
@@ -92,7 +72,10 @@ Window {
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 10
-                    anchors.topMargin: 16
+                    // 9, not 16: the first item's label then sits on the first page title's
+                    // baseline (pages start their content 18 px down), within 1 px for both
+                    // Segoe UI Variable and Microsoft YaHei UI.
+                    anchors.topMargin: 9
                     spacing: 2
                     Repeater {
                         model: win.tabs
