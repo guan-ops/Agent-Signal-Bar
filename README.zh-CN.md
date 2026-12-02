@@ -68,13 +68,13 @@ Agent Signal Bar 把本地 AI Agent 活动转换成一套简单的红黄绿灯�
     <td align="center" width="37%"><strong>简约小菜单</strong></td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/assets/floating-signal-light.png?v=20260908-1"><img src="docs/assets/floating-signal-light.png?v=20260908-1" alt="带额度、运行 Agent 数量和 Token 角标的 Agent Signal Bar 悬浮灯" width="180"></a></td>
+    <td align="center"><a href="docs/assets/floating-signal-light.png?v=20261203-1"><img src="docs/assets/floating-signal-light.png?v=20261203-1" alt="带额度、运行 Agent 数量和 Token 角标的 Agent Signal Bar 悬浮灯" width="180"></a></td>
     <td align="center"><a href="docs/assets/menu-bar-panel-detailed-zh-CN.png?v=20260908-1"><img src="docs/assets/menu-bar-panel-detailed-zh-CN.png?v=20260908-1" alt="显示演示 Codex 账号、额度和 Token 历史的 Agent Signal Bar 复杂小菜单" width="100%"></a></td>
     <td align="center"><a href="docs/assets/menu-bar-simple-zh-CN.png?v=20260908-1"><img src="docs/assets/menu-bar-simple-zh-CN.png?v=20260908-1" alt="显示演示 Codex 额度、Token 历史和快捷操作的 Agent Signal Bar 简约小菜单" width="100%"></a></td>
   </tr>
 </table>
 
-以上为 v1.6.0 应用真实界面截图，使用合成演示数据。所有截图统一为深色外观，设置窗口开启 Liquid Glass 并选择「标准」效果。悬浮信号灯可以常驻桌面并跟随状态栏同步变化，支持拖动、自由缩放、尺寸预设、横向或竖向布局，以及紧凑的 session 与用量浮层。
+悬浮信号灯和设置页面为 v1.7.1 应用真实界面截图，两张菜单截图来自 v1.6.0，均使用合成演示数据和深色外观。悬浮信号灯可以常驻桌面并跟随状态栏同步变化，支持拖动、自由缩放、尺寸预设、横向或竖向布局，以及紧凑的 session 与用量浮层。
 
 ### 运行与用量
 
@@ -84,8 +84,8 @@ Agent Signal Bar 把本地 AI Agent 活动转换成一套简单的红黄绿灯�
     <td align="center" width="50%"><strong>用量</strong></td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/assets/settings-activity-zh-CN.png?v=20260908-1"><img src="docs/assets/settings-activity-zh-CN.png?v=20260908-1" alt="显示 Codex CLI 演示会话和最近事件的 Agent Signal Bar 运行页" width="100%"></a></td>
-    <td align="center"><a href="docs/assets/settings-usage-zh-CN.png?v=20260908-1"><img src="docs/assets/settings-usage-zh-CN.png?v=20260908-1" alt="显示 Codex 额度、限额重置额度和模型 Token 数量、估算费用和占比的 Agent Signal Bar 用量页" width="100%"></a></td>
+    <td align="center"><a href="docs/assets/settings-activity-zh-CN.png?v=20261203-1"><img src="docs/assets/settings-activity-zh-CN.png?v=20261203-1" alt="显示 Codex CLI 演示会话和最近事件的 Agent Signal Bar 运行页" width="100%"></a></td>
+    <td align="center"><a href="docs/assets/settings-usage-zh-CN.png?v=20261203-1"><img src="docs/assets/settings-usage-zh-CN.png?v=20261203-1" alt="显示 Codex 额度、限额重置额度和模型 Token 数量、估算费用和占比的 Agent Signal Bar 用量页" width="100%"></a></td>
   </tr>
 </table>
 
@@ -104,7 +104,7 @@ Agent Signal Bar 把本地 AI Agent 活动转换成一套简单的红黄绿灯�
   </tr>
 </table>
 
-两种风格都支持横向与竖向布局。你还可以调整闪烁速度、呼吸强度、各状态灯效、颜色主题、Liquid Glass 外观，以及完成或警告提示音——其中包括项目内置的新西兰行人过街声音。
+两种风格都支持横向与竖向布局。你还可以调整闪烁速度、呼吸强度、各状态灯效、颜色主题，以及完成或警告提示音——其中包括项目内置的新西兰行人过街声音。
 
 ## 主要能力
 
