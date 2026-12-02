@@ -90,8 +90,8 @@ git tag v1.7.2 && git push origin v1.7.2 # 标签打在 hotfix 分支上，直�
 ```
 
 仓库只允许 squash 和 rebase 合并，hotfix 的提交不会原样出现在 `main` 上，所以 `check_release_tag.sh`
-也接受 hotfix 标签：分支还在时看 `hotfix/*` 分支；分支删掉后，只要 `main` 的历史里有把 `VERSION` 改成
-这个版本的提交（也就是 squash 合并），重跑发布流程也能通过。hotfix 必须在下一次正式发布之前打标签，
+也接受 hotfix 标签：分支还在时看 `hotfix/*` 分支；分支删掉后，只要 hotfix 改过的每个文件都以相同内容进了
+`main`（也就是已经 squash 合并，CHANGELOG 除外），重跑发布流程也能通过；带有 `main` 没收到的代码的提交不算。hotfix 必须在下一次正式发布之前打标签，
 否则版本号比最新标签旧，检查会失败。合并回 `main` 后，`main` 的 `VERSION` 也会变成 1.7.2，
 下一次带新功能的发布照常升到 1.8.0。如果合并时 `VERSION` 或 CHANGELOG 有冲突，保留 1.7.2 这一行和更大的 `BUILD`。
 

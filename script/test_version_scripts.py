@@ -210,6 +210,28 @@ class VersionScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("hotfix release already merged into main", result.stdout)
 
+    def test_unmerged_branch_with_same_version_as_main_fails(self) -> None:
+        # main prepares 1.7.2 itself; a release/1.7.2 commit carrying code main never got is tagged.
+        self.git("checkout", "-q", "-b", "release/1.7.2")
+        self.write("extra.txt", "never merged\n")
+        self.release("1.7.2", 26)
+        self.git("checkout", "-q", "main")
+        self.release("1.7.2", 26, tag=False)
+        self.git("branch", "-q", "-D", "release/1.7.2")
+        result = self.check("v1.7.2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("its extra.txt never reached main", result.stderr)
+
+    def test_large_changelog_with_row_near_top_passes(self) -> None:
+        changelog = self.root / "CHANGELOG.md"
+        rows = "".join(f"| 0.{i}.0 | 2020-01-01 | {'x' * 80} |\n" for i in range(2000))
+        changelog.write_text(changelog.read_text(encoding="utf-8") + rows, encoding="utf-8")
+        self.release("1.7.2", 26)
+        self.assertGreater(changelog.stat().st_size, 128 * 1024)
+        result = self.check("v1.7.2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CHANGELOG.md has a 1.7.2 row", result.stdout)
+
     def test_hotfix_deleted_without_merge_fails(self) -> None:
         self.git("checkout", "-q", "-b", "hotfix/lost", "v1.7.1")
         self.release("1.7.2", 26)

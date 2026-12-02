@@ -68,6 +68,33 @@ version_at() {
   { git_ show "$1:VERSION" 2>/dev/null || true; } | awk -F= -v key="$2" '$1 == key { print $2; exit }'
 }
 
+# landed_on_main <commit>: true when every file <commit> changed since it forked from main reached
+# main with exactly that content (CHANGELOG.md excepted: its rows may be merged differently). That is
+# the durable trace of a hotfix squash-merged into main; a commit with code main never received
+# fails, and MISSING_PATH names the first such file.
+MISSING_PATH=""
+landed_on_main() {
+  local commit="$1" base path want found c have
+  base="$(git_ merge-base "$commit" "$MAIN_REF")" || return 1
+  while IFS= read -r path; do
+    [[ "$path" == "CHANGELOG.md" ]] && continue
+    want="$(git_ rev-parse -q --verify "$commit:$path" 2>/dev/null || echo deleted)"
+    found=0
+    while IFS= read -r c; do
+      have="$(git_ rev-parse -q --verify "$c:$path" 2>/dev/null || echo deleted)"
+      if [[ "$have" == "$want" ]]; then
+        found=1
+        break
+      fi
+    done < <(git_ rev-list "$MAIN_REF" -- "$path")
+    if (( ! found )); then
+      MISSING_PATH="$path"
+      return 1
+    fi
+  done < <(git_ diff --name-only "$base" "$commit")
+  return 0
+}
+
 # version_lt a b: true when version a < version b.
 version_lt() {
   awk -v a="$1" -v b="$2" 'BEGIN {
@@ -97,7 +124,7 @@ fi
 # 2. Released only from main, or as a hotfix. A hotfix is cut from the last tag, tagged on its
 #    hotfix/* branch and squash-merged into main afterwards (the repository allows no merge commits),
 #    so its tagged commit never lands on main. It counts while its hotfix/* branch exists, and after
-#    that once main's history has a commit that set VERSION to this version (the squash merge), so a
+#    that once every file it changed reached main with the same content (landed_on_main), so a
 #    re-run of the release workflow still passes after the branch is deleted.
 HOTFIX_REF="$(git_ for-each-ref --contains "$COMMIT" --format='%(refname:short)' \
   refs/heads/hotfix/ refs/remotes/origin/hotfix/ | head -n 1)"
@@ -107,8 +134,10 @@ elif git_ merge-base --is-ancestor "$COMMIT" "$MAIN_REF"; then
   ok "$REF is on $MAIN_REF"
 elif [[ -n "$HOTFIX_REF" ]]; then
   ok "$REF is on $HOTFIX_REF (hotfix release; squash-merge it into main afterwards)"
-elif [[ -n "$(git_ log "$MAIN_REF" --format=%H -G"^VERSION=${VERSION//./\\.}\$" -- VERSION | head -n 1)" ]]; then
-  ok "$REF is a hotfix release already merged into $MAIN_REF"
+elif landed_on_main "$COMMIT"; then
+  ok "$REF is a hotfix release already merged into $MAIN_REF (all its changes are on $MAIN_REF)"
+elif [[ -n "$MISSING_PATH" ]]; then
+  fail "$REF ($COMMIT) is not on $MAIN_REF or a hotfix/* branch, and its $MISSING_PATH never reached $MAIN_REF; tag main after the release PR is merged"
 else
   fail "$REF ($COMMIT) is not on $MAIN_REF or a hotfix/* branch; tag main after the release PR is merged"
 fi
@@ -160,7 +189,9 @@ else
 fi
 
 # 4. Changelog row and release notes.
-if git_ show "$COMMIT:CHANGELOG.md" 2>/dev/null | grep -q "^| $VERSION |"; then
+# Read the file first: piping into grep -q would SIGPIPE git show on a large file under pipefail.
+CHANGELOG_TEXT="$(git_ show "$COMMIT:CHANGELOG.md" 2>/dev/null || true)"
+if grep -q "^| ${VERSION//./\\.} |" <<< "$CHANGELOG_TEXT"; then
   ok "CHANGELOG.md has a $VERSION row"
 else
   fail "CHANGELOG.md has no '| $VERSION |' row"
