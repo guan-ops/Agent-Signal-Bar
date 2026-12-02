@@ -11,18 +11,57 @@ SettingsPage {
     readonly property var eventRows: App.liveData ? App.events : Demo.events(Theme.t)
     readonly property string updatedTime: App.liveData ? (App.codexConnection.lastActivity || "") : "16:05"
 
-    // Current state card.
-    AsbGroup {
+    // Current state card, titled like the sections below it.
+    AsbSection {
+        title: Theme.t("当前状态", "Status")
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.m
-            Rectangle {
+            // ActivitySignalLampView (macOS): one dot that follows the light, on the same tick and
+            // effect curves as the tray icon and the floating light (breathing, flashing, cycling).
+            Item {
+                id: statusLamp
                 Layout.alignment: Qt.AlignTop
                 Layout.topMargin: 3
-                width: 12
-                height: 12
-                radius: 6
-                color: Theme.toneLamp(Theme.toneForState(App.displayState))
+                implicitWidth: 12
+                implicitHeight: 12
+                readonly property bool paused: App.displayState === "paused"
+                readonly property string fallbackLamp: {
+                    switch (App.displayState) {
+                    case "needs_review":
+                    case "stale": return "yellow"
+                    case "permission":
+                    case "blocked": return "red"
+                    default: return "green"
+                    }
+                }
+                // The lit lamp (a traffic cycle moves through all three); while all are dark the
+                // dot is too, so the state's own lamp is only a placeholder colour.
+                readonly property string lampName: {
+                    const lit = App.dominantLamp(App.signalName, App.tick)
+                    return lit.length > 0 ? lit : fallbackLamp
+                }
+                readonly property real intensity: paused ? 0.38 : App.lampIntensity(lampName, App.signalName, App.tick, false)
+                readonly property real lampScale: paused ? 1 : App.lampScale(lampName, App.signalName, App.tick, false, "trafficLight")
+                readonly property color lampColor: paused ? Theme.secondary : Theme.lampBody(lampName)
+
+                // Glow (the macOS shadow at 35 % of the intensity).
+                Rectangle {
+                    visible: !statusLamp.paused && statusLamp.intensity > 0
+                    anchors.centerIn: parent
+                    width: parent.width * statusLamp.lampScale + 6
+                    height: width
+                    radius: width / 2
+                    color: Qt.rgba(statusLamp.lampColor.r, statusLamp.lampColor.g, statusLamp.lampColor.b, statusLamp.intensity * 0.22)
+                }
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: parent.width * statusLamp.lampScale
+                    height: width
+                    radius: width / 2
+                    color: statusLamp.lampColor
+                    opacity: statusLamp.intensity
+                }
             }
             ColumnLayout {
                 Layout.fillWidth: true
