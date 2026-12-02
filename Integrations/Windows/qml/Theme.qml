@@ -64,6 +64,25 @@ QtObject {
     readonly property color controlStroke: dark ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.13)
     readonly property color hoverFill: dark ? Qt.rgba(1, 1, 1, 0.07) : Qt.rgba(0, 0, 0, 0.05)
 
+    // The floating light's badges keep the dark theme's chip and colours in every theme
+    // (ASB.Palette.badgeFill on macOS), so they match the lamp instead of turning white.
+    readonly property color badgeFill: Qt.rgba(0.172, 0.172, 0.172, 1)
+    readonly property color badgeStroke: Qt.rgba(1, 1, 1, 0.07)
+    readonly property color badgeText: Qt.rgba(1, 1, 1, 0.88)
+    // The accent on the dark chip: Windows hands Qt a dark accent in light mode, so fall back
+    // to the badge text colour when it would not read.
+    readonly property color badgeAccent: 0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b > 0.4
+        ? accent : badgeText
+    function badgeToneForeground(tone) {
+        switch (tone) {
+        case "positive": return Qt.rgba(0.36, 0.82, 0.48, 1)
+        case "caution": return Qt.rgba(1.0, 0.82, 0.37, 1)
+        case "critical": return Qt.rgba(1.0, 0.50, 0.46, 1)
+        case "neutral": return Qt.rgba(1, 1, 1, 0.55)
+        default: return badgeAccent
+        }
+    }
+
     // Light language.
     readonly property color lampGreen: Qt.rgba(0.19, 0.82, 0.35, 1)
     readonly property color lampYellow: Qt.rgba(1.0, 0.72, 0.0, 1)

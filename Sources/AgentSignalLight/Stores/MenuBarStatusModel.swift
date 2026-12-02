@@ -4715,11 +4715,18 @@ final class MenuBarStatusModel: ObservableObject {
         let visibleRecentEvents = snapshot.recentEvents.filter { !Self.isSignalTestEvent($0.event) }
         let completionCutoffsBySourceKey = Self.latestCompletionCutoffsBySourceKey(visibleRecentEvents)
         let resolvingCutoffsBySourceKey = Self.latestResolvingCutoffsBySourceKey(visibleRecentEvents)
+        let completionsBySessionID = Self.latestCompletionsBySessionID(visibleRecentEvents)
         var sessions = snapshot.sessions.filter { session in
             Self.shouldIncludeStoredSessionInDisplay(session, now: now)
                 && !Self.isSupersededByCompletedRecentEvent(
                     session,
                     completionCutoffsBySourceKey: completionCutoffsBySourceKey
+                )
+                && !Self.isLateSubagentStop(
+                    sessionID: session.sessionID,
+                    signal: session.signal,
+                    updatedAt: session.updatedAt,
+                    completionsBySessionID: completionsBySessionID
                 )
                 && !Self.isSupersededByResolvingRecentEvent(
                     session,
@@ -4732,6 +4739,7 @@ final class MenuBarStatusModel: ObservableObject {
                 existingSessions: sessions,
                 completionCutoffsBySourceKey: completionCutoffsBySourceKey,
                 resolvingCutoffsBySourceKey: resolvingCutoffsBySourceKey,
+                completionsBySessionID: completionsBySessionID,
                 now: now
             )
         )
@@ -4781,6 +4789,7 @@ final class MenuBarStatusModel: ObservableObject {
         existingSessions: [SessionStatus],
         completionCutoffsBySourceKey: [String: CompletionCutoff],
         resolvingCutoffsBySourceKey: [String: Date],
+        completionsBySessionID: [String: SessionCompletion],
         now: Date
     ) -> [SessionStatus] {
         let latestExistingSessionBySourceKey = Dictionary(
@@ -4797,6 +4806,15 @@ final class MenuBarStatusModel: ObservableObject {
             let sourceKey = ActivityPresentation.activitySourceKey(for: event)
             guard !handledSourceKeys.contains(sourceKey)
             else {
+                continue
+            }
+
+            if Self.isLateSubagentStop(
+                sessionID: event.sessionID,
+                signal: event.signal,
+                updatedAt: event.updatedAt,
+                completionsBySessionID: completionsBySessionID
+            ) {
                 continue
             }
 
@@ -5024,6 +5042,56 @@ final class MenuBarStatusModel: ObservableObject {
         }
 
         return cutoffs
+    }
+
+    private struct SessionCompletion {
+        let completedAt: Date
+        /// Real work (not passive presence, not SubagentStop, not DesktopToolDone) that the
+        /// same session recorded after this completion.
+        var workAfter: [Date] = []
+    }
+
+    /// Each session's latest completion and the real work it did afterwards. Matched by
+    /// session, not display source: several Claude Code terminals share one source, and a
+    /// Stop in one must not hide a mid-turn SubagentStop in another.
+    private static func latestCompletionsBySessionID(_ events: [RecentSignalEvent]) -> [String: SessionCompletion] {
+        var completions: [String: SessionCompletion] = [:]
+        var newerWork: [String: [Date]] = [:]
+
+        // recentEvents is newest first, so work seen before a session's first completion
+        // came after it, even within the same persisted second.
+        for event in events {
+            if completions[event.sessionID] != nil { continue }
+            if event.signal.displayState == .completed {
+                completions[event.sessionID] = SessionCompletion(
+                    completedAt: event.updatedAt,
+                    workAfter: newerWork[event.sessionID] ?? []
+                )
+            } else if event.signal.displayState == .active,
+                      event.signal != .subagentStop,
+                      event.event != "DesktopToolDone",
+                      !isPassiveActiveEvent(event) {
+                newerWork[event.sessionID, default: []].append(event.updatedAt)
+            }
+        }
+        return completions
+    }
+
+    /// Claude Code sends SubagentStop a second or so after Stop at the end of every turn.
+    /// With no real work in that session since its completion it is not new activity, so it
+    /// must not turn Done back into Working. Also covers state files written before the
+    /// store kept Done.
+    private static func isLateSubagentStop(
+        sessionID: String,
+        signal: AgentSignal,
+        updatedAt: Date,
+        completionsBySessionID: [String: SessionCompletion]
+    ) -> Bool {
+        guard signal == .subagentStop,
+              let completion = completionsBySessionID[sessionID],
+              completion.completedAt <= updatedAt
+        else { return false }
+        return !completion.workAfter.contains { $0 <= updatedAt }
     }
 
     private static func latestResolvingCutoffsBySourceKey(_ events: [RecentSignalEvent]) -> [String: Date] {
