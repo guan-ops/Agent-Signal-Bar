@@ -80,6 +80,8 @@ git tag v1.8.0 && git push origin v1.8.0
 
 ```bash
 git switch -c hotfix/xxx v1.7.1          # 从当前正式版本切出，不带 main 上未发布的功能
+git checkout origin/main -- script/bump_version.sh script/check_release_tag.sh
+                                         # 只在该标签还没有这两个脚本时需要（v1.7.1 及更早）
 # 修复、提交
 ./script/bump_version.sh patch           # 1.7.2，BUILD 加 1；填写发布说明、删掉 TODO，提交
 git push -u origin hotfix/xxx            # 先推分支：发布流程要在远端看到 hotfix/xxx
@@ -88,6 +90,9 @@ git fetch origin
 git tag v1.7.2 && git push origin v1.7.2 # 标签打在 hotfix 分支上，直接发布
 # 然后开 PR 把 hotfix/xxx 合并（squash）回 main，合并后再删除分支
 ```
+
+从 v1.7.1 及更早的标签切出时，标签里还没有这两个脚本，第二行把它们从 `main` 带过来，随 hotfix 一起提交即可。
+这些标签里的 `release.yml` 也还没有标签检查这一步，所以那时 `--local` 检查是唯一的关卡，不要跳过。
 
 仓库只允许 squash 和 rebase 合并，hotfix 的提交不会原样出现在 `main` 上，所以 `check_release_tag.sh`
 也接受 hotfix 标签：分支还在时看 `hotfix/*` 分支；分支删掉后，只要 hotfix 改过的每个文件都以相同内容进了
