@@ -2,6 +2,8 @@
 
 Use this checklist before treating a build as ready for daily use or local sharing.
 
+Choosing the version number, `BUILD`, branch names and the tag rules are in [VERSIONING.md](VERSIONING.md).
+
 ## Local Acceptance
 
 - Run `./script/verify_release_all.sh`.
