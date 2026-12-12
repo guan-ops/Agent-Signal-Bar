@@ -50,8 +50,12 @@ Pushing the tag starts:
 .github/workflows/release.yml
 ```
 
-The release workflow runs tests, packages the app, verifies checksums, and creates a
-**draft** release with:
+After checking the tag against VERSION, the workflow builds and tests macOS and
+Windows in parallel. Each job stages its own artifacts. Only the draft job can
+write to Releases. It checks both sets of checksums and all 12 expected files,
+then creates a **draft** and verifies its uploaded filenames.
+
+macOS files
 
 - `AgentSignalBar.zip`
 - `AgentSignalBar.dmg`
@@ -62,8 +66,7 @@ The release workflow runs tests, packages the app, verifies checksums, and creat
 - `AgentSignalBar-release-manifest.json`
 - `AgentSignalBar-SHA256SUMS.txt`
 
-Its `windows` job then builds the Windows version, runs the Windows unit tests, and uploads to the
-same draft:
+Windows files
 
 - `AgentSignalBar-v<version>-windows-x64-setup.exe`
 - `AgentSignalBar-v<version>-windows-x64.zip`
@@ -79,7 +82,7 @@ be added, replaced or deleted, and its tag is locked. If the release is deleted 
 name still can't be used again. That is why the workflow stops at a draft: both platforms' files
 have to be on the release before it is published.
 
-When both jobs have succeeded, check the draft:
+After the draft job succeeds, check the draft before publishing.
 
 ```bash
 TAG=v<version>
@@ -102,8 +105,10 @@ gh release edit "$TAG" --draft=false --latest
 This step can't be undone. Both update feeds are read from `releases/latest/download/`, so installed
 apps see the new version only after this.
 
-If a job fails, the draft stays unpublished and no user sees it. Re-run the failed job from the
-Actions page; the Windows upload uses `--clobber`, so a re-run replaces its files. If the fix needs a
+If a build fails before the draft job starts, retry the failed job. An interrupted
+upload can leave a partial draft. Inspect it first and remove only the incomplete
+draft for this run before retrying the draft job. Keep the tag for a retry from
+the same commit. If the fix needs a
 code change, delete the draft and the tag (neither is locked before publishing), merge the fix and
 push the tag again. After publishing, fix problems with a new patch version instead.
  macOS binaries by default (`arm64 x86_64`),
