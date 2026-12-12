@@ -37,8 +37,10 @@ Window {
         flick.contentY = 0
         place()
         show()
-        raise()
-        requestActivate()
+        if (!(win.flags & Qt.WindowDoesNotAcceptFocus)) {
+            raise()
+            requestActivate()
+        }
     }
 
     // The content finishes its layout only after the first show, and a taller panel placed with
