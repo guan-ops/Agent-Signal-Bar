@@ -9046,7 +9046,9 @@ final class AgentSignalLightCoreTests: XCTestCase {
     func testCursorlessReplayCannotOverwriteNewerCursorSnapshot() throws {
         let fixture = try makeTemporaryStore()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
-        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 60 * 60)
+        // Use the previous whole minute so both fractional timestamps stay on
+        // the same local day and are in the past for the real-clock state store.
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 60) * 60 - 60)
         let oldExactAt = now.addingTimeInterval(10.789)
         let newerExactAt = now.addingTimeInterval(5.123)
         let sessionID = "cursorless-watcher-race-session"
