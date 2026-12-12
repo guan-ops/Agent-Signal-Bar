@@ -66,7 +66,7 @@ TrayIconSpec currentSpec(const AppController &app) {
 }
 
 // One sheet with every style × layout × state at 16/24/32 px, for review on any OS.
-void writeTraySheet(const QString &dir) {
+bool writeTraySheet(const QString &dir) {
     const QStringList states = {"idle", "thinking", "working", "done", "attention", "permission", "blocked", "stale", "paused"};
     const QList<QPair<QString, QString>> variants = {
         {"trafficLight", "horizontal"}, {"trafficLight", "vertical"}, {"macOS", "horizontal"},
@@ -93,8 +93,9 @@ void writeTraySheet(const QString &dir) {
             }
         }
         p.end();
-        sheet.save(dir + (light ? "/tray-sheet-light.png" : "/tray-sheet-dark.png"));
+        if (!sheet.save(dir + (light ? "/tray-sheet-light.png" : "/tray-sheet-dark.png"))) return false;
     }
+    return true;
 }
 
 // --probe: run the live Codex pipeline without any window and print what it sees, so the
@@ -277,13 +278,16 @@ int main(int argc, char *argv[]) {
     const QString captureDir = parser.value(captureOption);
     QString settingsFile = parser.value(settingsOption);
     if (!captureDir.isEmpty()) {
-        QDir().mkpath(captureDir);
+        if (!QDir().mkpath(captureDir)) return 1;
         // Capture runs never read or write the user's real settings.
         if (settingsFile.isEmpty()) {
             settingsFile = captureDir + "/capture-settings.ini";
             QFile::remove(settingsFile);
         }
-        writeTraySheet(captureDir);
+        if (!writeTraySheet(captureDir)) {
+            qCritical("Could not save the tray icon sheets");
+            return 1;
+        }
     }
 
     // Capture, demo (--signal) and separate-settings runs may run beside the real app.
@@ -315,6 +319,7 @@ int main(int argc, char *argv[]) {
     QSystemTrayIcon tray;
     TrayIconSpec lastSpec;
     const auto refreshTray = [&] {
+        if (!captureDir.isEmpty()) return;
         const TrayIconSpec spec = currentSpec(controller);
         if (!(spec == lastSpec) || tray.icon().isNull()) {
             lastSpec = spec;
@@ -357,5 +362,21 @@ int main(int argc, char *argv[]) {
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
                      Qt::QueuedConnection);
     engine.load(QUrl("qrc:/qml/Main.qml"));
+#ifdef Q_OS_WIN
+    if (!captureDir.isEmpty()) {
+        STARTUPINFOW startup{};
+        GetStartupInfoW(&startup);
+        if ((startup.dwFlags & STARTF_USESHOWWINDOW) && startup.wShowWindow == SW_HIDE) {
+            // A hidden launcher suppresses the first native show. Keep the
+            // capture surfaces transparent and non-interactive while Qt renders.
+            for (QWindow *window : QGuiApplication::allWindows()) {
+                window->setFlag(Qt::WindowDoesNotAcceptFocus);
+                window->setFlag(Qt::WindowTransparentForInput);
+                window->setFlag(Qt::Tool);
+                window->setOpacity(0);
+            }
+        }
+    }
+#endif
     return app.exec();
 }
