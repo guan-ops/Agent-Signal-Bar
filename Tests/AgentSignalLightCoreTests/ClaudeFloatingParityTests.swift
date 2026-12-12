@@ -118,13 +118,17 @@ final class ClaudeFloatingParityTests: XCTestCase {
     }
 
     func testSwitchClearsAllSurfacesBeforeNewCredentialsArePublished() async throws {
-        let f = try ClaudeFloatingFixture(withSwap: true); defer { f.clean() }
+        let f = try ClaudeFloatingFixture(withSwap: true, waitLimit: .milliseconds(5)); defer { f.clean() }
         let model = f.model(); model.selectSignalLightProvider(.claude)
         try await f.refresh()
         XCTAssertEqual(f.support.accounts.count, 2)
         XCTAssertEqual(model.claudeFloatingRemainingPercent(), 58)
         f.support.switchAccount(2)
         XCTAssertTrue(f.support.isSwitching)
+        for _ in 0..<100 where f.support.switchIssue == nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNotNil(f.support.switchIssue)
+        XCTAssertTrue(f.support.isSwitching)
+        XCTAssertTrue(f.support.accountActionInProgress)
         XCTAssertNil(model.claudeFloatingRemainingPercent())
         XCTAssertEqual(model.floatingUsageTokens(for: .today), 1_000)
         for _ in 0..<400 where f.support.isSwitching || f.support.isRefreshing { try await Task.sleep(for: .milliseconds(10)) }
@@ -385,7 +389,7 @@ private struct ClaudeFloatingFixture {
     let suite: String
     let http: ClaudeFloatingHTTP
     let support: ClaudeSupportModel
-    init(withSwap: Bool = false) throws {
+    init(withSwap: Bool = false, waitLimit: Duration = .seconds(120)) throws {
         root = URL(fileURLWithPath: "/private/tmp/claude-floating-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         suite = "claude-floating-\(UUID())"; defaults = UserDefaults(suiteName: suite)!
@@ -427,7 +431,7 @@ private struct ClaudeFloatingFixture {
         let service = ClaudeUsageService { request in try serviceHTTP.respond(request) }
         support = ClaudeSupportModel(defaults: defaults, service: service, readCredentials: { _ in
             .init(accessToken: FileManager.default.fileExists(atPath: marker.path) ? "fixture-second" : "fixture-first", expiresAt: nil, plan: "Max")
-        }, historyLoader: { _ in
+        }, switchWaitLimit: waitLimit, historyLoader: { _ in
             .init(data: [.init(date: CostUsageLocalDay.key(from: Calendar.current.date(byAdding: .day, value: -1, to: Date())!),
                 inputTokens: 500, outputTokens: 100, totalTokens: 600, costUSD: 1, modelsUsed: ["known"], modelBreakdowns: nil),
                 .init(date: CostUsageLocalDay.key(from: Date()), inputTokens: nil, outputTokens: nil,

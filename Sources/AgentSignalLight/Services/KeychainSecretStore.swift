@@ -29,7 +29,10 @@ final class KeychainSecretStore: SecretStoring, @unchecked Sendable {
     private let service: String
     private let accessGroup: String?
 
-    init(service: String, accessGroup: String? = nil) {
+    private let allowInteraction: Bool
+
+    init(service: String, accessGroup: String? = nil, allowInteraction: Bool = true) {
+        self.allowInteraction = allowInteraction
         self.service = service
         self.accessGroup = accessGroup
     }
@@ -40,7 +43,7 @@ final class KeychainSecretStore: SecretStoring, @unchecked Sendable {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
         var result: CFTypeRef?
-        let status = KeychainInteractionPolicy.perform(allowInteraction: true) {
+        let status = KeychainInteractionPolicy.perform(allowInteraction: allowInteraction) {
             SecItemCopyMatching(query as CFDictionary, &result)
         }
         if status == errSecItemNotFound {
@@ -90,7 +93,7 @@ final class KeychainSecretStore: SecretStoring, @unchecked Sendable {
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
-        let updateStatus = KeychainInteractionPolicy.perform(allowInteraction: true) { SecItemUpdate(query as CFDictionary, attributes as CFDictionary) }
+        let updateStatus = KeychainInteractionPolicy.perform(allowInteraction: allowInteraction) { SecItemUpdate(query as CFDictionary, attributes as CFDictionary) }
         if updateStatus == errSecSuccess {
             return
         }
@@ -99,7 +102,7 @@ final class KeychainSecretStore: SecretStoring, @unchecked Sendable {
         }
 
         attributes.forEach { query[$0.key] = $0.value }
-        let addStatus = KeychainInteractionPolicy.perform(allowInteraction: true) { SecItemAdd(query as CFDictionary, nil) }
+        let addStatus = KeychainInteractionPolicy.perform(allowInteraction: allowInteraction) { SecItemAdd(query as CFDictionary, nil) }
         guard addStatus == errSecSuccess else {
             throw StoreError.unexpectedStatus(addStatus)
         }
@@ -110,7 +113,7 @@ final class KeychainSecretStore: SecretStoring, @unchecked Sendable {
     }
 
     func delete(key: String) throws {
-        let status = KeychainInteractionPolicy.perform(allowInteraction: true) { SecItemDelete(baseQuery(for: key) as CFDictionary) }
+        let status = KeychainInteractionPolicy.perform(allowInteraction: allowInteraction) { SecItemDelete(baseQuery(for: key) as CFDictionary) }
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw StoreError.unexpectedStatus(status)
         }

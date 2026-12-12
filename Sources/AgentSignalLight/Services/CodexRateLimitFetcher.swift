@@ -167,7 +167,7 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
         }
 
         var request = URLRequest(
-            url: rateLimitResetCreditsURL(),
+            url: endpoint("rate-limit-reset-credits", credentials: credentials),
             cachePolicy: .reloadIgnoringLocalCacheData,
             timeoutInterval: timeout
         )
@@ -181,7 +181,7 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
             request.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-ID")
         }
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: CredentialRequestNoRedirects())
         guard let httpResponse = response as? HTTPURLResponse else {
             throw CodexRateLimitFetchError.invalidResponse
         }
@@ -256,7 +256,7 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
             request.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-Id")
         }
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: CredentialRequestNoRedirects())
         guard let httpResponse = response as? HTTPURLResponse else {
             throw CodexRateLimitFetchError.invalidResponse
         }
@@ -286,7 +286,7 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
     }
 
     private func fetchUsage(credentials: CodexCredentials) async throws -> CodexUsageResponse {
-        var request = URLRequest(url: usageURL())
+        var request = URLRequest(url: endpoint("usage", credentials: credentials))
         request.httpMethod = "GET"
         request.timeoutInterval = 30
         request.setValue("Bearer \(credentials.accessToken)", forHTTPHeaderField: "Authorization")
@@ -296,7 +296,7 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
             request.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-Id")
         }
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: CredentialRequestNoRedirects())
         guard let httpResponse = response as? HTTPURLResponse else {
             throw CodexRateLimitFetchError.invalidResponse
         }
@@ -333,7 +333,7 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
         // back to the original account slot.
         let session = session
         let refreshTask = Task.detached(priority: .utility) {
-            try await session.data(for: request)
+            try await session.data(for: request, delegate: CredentialRequestNoRedirects())
         }
         let (data, response) = try await refreshTask.value
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -353,13 +353,29 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
             throw CodexRateLimitFetchError.refreshFailed
         }
 
-        let refreshedIDToken = json["id_token"] as? String ?? credentials.idToken
+        guard let accessToken = (json["access_token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !accessToken.isEmpty else { throw CodexRateLimitFetchError.refreshFailed }
+        func optionalField(_ key: String, previous: String?) throws -> String? {
+            guard let raw = json[key] else { return previous }
+            guard let value = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty else { throw CodexRateLimitFetchError.refreshFailed }
+            return value
+        }
+        let refreshedIDToken = try optionalField("id_token", previous: credentials.idToken)
+        let accountID = try optionalField("account_id", previous: credentials.accountID)
+        let refreshedEmail = Self.email(fromIDToken: refreshedIDToken)
+        if let previous = credentials.email, let refreshedEmail, previous != refreshedEmail {
+            throw CodexRateLimitFetchError.refreshFailed
+        }
+        if let previous = credentials.accountID, accountID != previous {
+            throw CodexRateLimitFetchError.refreshFailed
+        }
         return CodexCredentials(
-            accessToken: json["access_token"] as? String ?? credentials.accessToken,
-            refreshToken: json["refresh_token"] as? String ?? credentials.refreshToken,
+            accessToken: accessToken,
+            refreshToken: try optionalField("refresh_token", previous: credentials.refreshToken) ?? "",
             idToken: refreshedIDToken,
-            email: Self.email(fromIDToken: refreshedIDToken) ?? credentials.email,
-            accountID: json["account_id"] as? String ?? credentials.accountID,
+            email: refreshedEmail ?? credentials.email,
+            accountID: accountID,
             lastRefresh: Date(),
             source: credentials.source,
             authFileFingerprint: credentials.authFileFingerprint,
@@ -545,52 +561,17 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
             .appendingPathComponent("auth.json")
     }
 
-    private func usageURL() -> URL {
-        let normalizedBaseURL = normalizedChatGPTBaseURL()
-        let path = normalizedBaseURL.contains("/backend-api") ? "/wham/usage" : "/api/codex/usage"
-        return URL(string: normalizedBaseURL + path)
-            ?? URL(string: "https://chatgpt.com/backend-api/wham/usage")!
-    }
-
-    private func rateLimitResetCreditsURL() -> URL {
-        URL(string: normalizedChatGPTBaseURL() + "/wham/rate-limit-reset-credits")
-            ?? URL(string: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits")!
-    }
-
-    private func normalizedChatGPTBaseURL() -> String {
-        var value = configuredChatGPTBaseURL() ?? "https://chatgpt.com/backend-api"
-        value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        while value.hasSuffix("/") {
-            value.removeLast()
+    // Codex profiles and project settings are not authority to redirect credentials.
+    private func endpoint(_ resource: String, credentials: CodexCredentials) -> URL {
+        // The packaged UI fixture uses a temporary bundle and a synthetic, non-refreshable login.
+        if let port = environment["ASB_CREDITS_FIXTURE_PORT"].flatMap(UInt16.init), port > 0,
+           Bundle.main.bundleIdentifier?.hasPrefix("com.agentsignallight.credit-test.") == true,
+           credentials.accountID == "fixture-credits", credentials.accessToken == "synthetic-not-a-real-token",
+           credentials.refreshToken.isEmpty, credentials.idToken == nil,
+           let local = URL(string: "http://127.0.0.1:\(port)/backend-api/wham/\(resource)") {
+            return local
         }
-        if (value.hasPrefix("https://chatgpt.com") || value.hasPrefix("https://chat.openai.com")),
-           !value.contains("/backend-api") {
-            value += "/backend-api"
-        }
-        return value.isEmpty ? "https://chatgpt.com/backend-api" : value
-    }
-
-    private func configuredChatGPTBaseURL() -> String? {
-        let configURL = authFileURL()
-            .deletingLastPathComponent()
-            .appendingPathComponent("config.toml")
-        guard let contents = try? String(contentsOf: configURL, encoding: .utf8) else {
-            return nil
-        }
-
-        for rawLine in contents.split(whereSeparator: \.isNewline) {
-            let line = rawLine.split(separator: "#", maxSplits: 1).first ?? ""
-            let parts = line.split(separator: "=", maxSplits: 1).map {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            guard parts.count == 2, parts[0] == "chatgpt_base_url" else {
-                continue
-            }
-
-            return parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-        }
-
-        return nil
+        return Self.officialCookieUsageURL.deletingLastPathComponent().appendingPathComponent(resource)
     }
 
     static func quotaStatus(from response: CodexUsageResponse, updatedAt: Date) throws -> AgentQuotaStatus {

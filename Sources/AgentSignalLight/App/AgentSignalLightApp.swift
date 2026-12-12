@@ -31,6 +31,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         placeholderSettingsWindowGuard.start()
+        Task.detached(priority: .utility) {
+            CodexAccountManager(allowKeychainInteraction: false).retryPendingCredentialsAtStartup()
+        }
         if DebugLaunchOptions.shouldOpenDebugWindow {
             NSApp.setActivationPolicy(.regular)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
@@ -45,6 +48,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        CodexAccountUsageSnapshotStore.flushPendingWrites()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         DispatchQueue.main.async {
             AgentSignalAppServices.statusBarController.showDebugWindow()
@@ -55,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor
 enum AgentSignalAppServices {
-    static let model = MenuBarStatusModel()
+    static let model = MenuBarStatusModel(startsMonitoring: true)
     static let sparkleUpdater = SparkleUpdaterService()
     static let statusBarController = StatusBarController(model: model, updater: sparkleUpdater)
 }

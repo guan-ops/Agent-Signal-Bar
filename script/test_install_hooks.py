@@ -40,6 +40,33 @@ class ClaudeWorktreeHookTests(unittest.TestCase):
         data["fixturePreference"] = {"keep": True}
         return data
 
+    def test_uninstaller_removes_only_recorded_hooks_and_preserves_foreign_commands(self):
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+            root = Path(folder)
+            config = root / "alt" / "hooks.json"
+            config.parent.mkdir()
+            moved = root / "old location/scripts/claude-code-signal-hook"
+            command = f"'{moved}'"
+            foreign = ["/other/scripts/codex-signal-hook Stop", "/other/scripts/codex-signal-hook --custom",
+                       f"'{install_hooks.CODEX_WRAPPER}' Stop && echo keep"]
+            config.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+                {"type": "command", "command": cli} for cli in foreign + [f"'{install_hooks.CODEX_WRAPPER}' Stop"]
+            ]}]}}))
+            claude = root / "other" / "settings.json"
+            claude.parent.mkdir()
+            claude.write_text(json.dumps({"hooks": {"Stop": [install_hooks.hook_block(command, "Stop", "")]}}))
+            record = root / "Library/Application Support/AgentSignalLight/hook-locations.json"
+            record.parent.mkdir(parents=True)
+            record.write_text(json.dumps({str(config): str(install_hooks.CODEX_WRAPPER),
+                                          str(claude): str(moved)}))
+            for _ in range(2):
+                subprocess.run([sys.executable, "-B", str(SCRIPT_PATH), "--home", folder, "--include-recorded",
+                                "--install", "--remove"], capture_output=True, check=True)
+                kept = json.loads(config.read_text())["hooks"]["Stop"][0]["hooks"]
+                self.assertEqual([item["command"] for item in kept], foreign)
+                self.assertEqual(json.loads(claude.read_text())["hooks"], {})
+                self.assertEqual(json.loads(record.read_text()), {})
+
     def test_new_install_keeps_worktree_management_with_claude(self) -> None:
         with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
             spec = self.claude_spec(Path(directory))
@@ -85,7 +112,7 @@ class ClaudeWorktreeHookTests(unittest.TestCase):
                 before["hooks"][event][0]["hooks"].append(external)
                 before["hooks"][event][0]["fixtureMetadata"] = "preserve"
                 before["hooks"][event].append(install_hooks.hook_block(
-                    "'/old/app/Contents/Resources/scripts/claude-code-signal-hook'", event, "",
+                    "'/old/AgentSignalLight.app/Contents/Resources/scripts/claude-code-signal-hook'", event, "",
                 ))
                 expected["hooks"][event] = [{
                     "hooks": [external], "matcher": "", "fixtureMetadata": "preserve",

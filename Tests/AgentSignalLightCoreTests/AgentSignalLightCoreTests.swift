@@ -5303,6 +5303,13 @@ final class AgentSignalLightCoreTests: XCTestCase {
         XCTAssertTrue(activeAuth.contains("active-refreshed-access"))
         XCTAssertTrue(activeAuth.contains("active-refreshed-refresh"))
 
+        let recoveryDirectory = root.appendingPathComponent("PendingCodexCredentialRefreshes")
+        let recoveryFile = try XCTUnwrap(FileManager.default.contentsOfDirectory(
+            at: recoveryDirectory, includingPropertiesForKeys: nil).first)
+        let encrypted = try Data(contentsOf: recoveryFile)
+        XCTAssertNil(encrypted.range(of: Data("active-refreshed-access".utf8)))
+        XCTAssertNil(encrypted.range(of: Data("active-refreshed-refresh".utf8)))
+
         // Simulate an app restart by discarding the in-memory rescue copy.
         CodexActiveAuthFileCoordinator.clearRefreshedAuthData(
             replacingAuthFingerprint: account.authFingerprint
@@ -17155,7 +17162,7 @@ private final class CountingCodexAccountManager: CodexAccountManaging, @unchecke
     }
 }
 
-private final class CodexRateLimitFetcherURLProtocol: URLProtocol, @unchecked Sendable {
+final class CodexRateLimitFetcherURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
 
     override class func canInit(with request: URLRequest) -> Bool {
@@ -17185,7 +17192,7 @@ private final class CodexRateLimitFetcherURLProtocol: URLProtocol, @unchecked Se
     override func stopLoading() {}
 }
 
-private final class URLRequestRecorder: @unchecked Sendable {
+final class URLRequestRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var recordedRequests: [URLRequest] = []
 

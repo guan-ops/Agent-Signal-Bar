@@ -102,12 +102,11 @@ for name, primary, weekly, balance, expected in cases:
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    (codex / 'config.toml').write_text('chatgpt_base_url = "http://127.0.0.1:' + str(port) + '"\n')
     local_isolation = profile / 'isolation.sb'
     local_isolation.write_text(isolation.read_text() + '(allow network-outbound (remote ip "localhost:' + str(port) + '"))\n')
     health = profile / 'health.json'
     env = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'CFFIXED_USER_HOME': str(profile),
-        'CODEX_HOME': str(codex), 'CLAUDE_CONFIG_DIR': str(profile / '.claude'), 'TMPDIR': str(profile),
+        'CODEX_HOME': str(codex), 'ASB_CREDITS_FIXTURE_PORT': str(port), 'CLAUDE_CONFIG_DIR': str(profile / '.claude'), 'TMPDIR': str(profile),
         'AGENT_SIGNAL_LIGHT_STATE_FILE': str(profile / 'status.json'),
         'AGENT_SIGNAL_LIGHT_STATUS_ITEM_HEALTH_FILE': str(health)}
     with (profile / 'runtime.log').open('w') as log:

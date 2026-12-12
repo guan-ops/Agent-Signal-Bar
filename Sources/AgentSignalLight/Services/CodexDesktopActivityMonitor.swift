@@ -119,17 +119,15 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
         } else {
             self.sessionRootURLs = defaults.map { $0.url }
         }
-        let normalizedForcedAgents = Dictionary(
-            uniqueKeysWithValues: forcedAgentsByRootPath.map { key, value in
-                (Self.normalizedPath(key), value)
-            }
-        )
-        self.forcedAgentsByRootPath = normalizedForcedAgents.merging(
-            Dictionary(uniqueKeysWithValues: defaults.compactMap { root in
-                root.agent.map { (Self.normalizedPath(root.url.path), $0) }
-            }),
-            uniquingKeysWith: { explicit, _ in explicit }
-        )
+        var forced: [String: String] = [:]
+        for root in defaults where root.agent != nil {
+            forced[Self.normalizedPath(root.url.path)] = root.agent
+        }
+        // Explicit roots take precedence even when paths resolve to the same directory.
+        for key in forcedAgentsByRootPath.keys.sorted() {
+            forced[Self.normalizedPath(key)] = forcedAgentsByRootPath[key]
+        }
+        self.forcedAgentsByRootPath = forced
         self.vsCodeLogRootURL = vsCodeLogRootURL
             ?? home.appendingPathComponent("Library/Application Support/Code/logs", isDirectory: true)
         self.recentFileLimit = recentFileLimit
@@ -820,8 +818,8 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
                 )
                 return []
             }
-            startOffset = file.size > maxInitialTailBytes ? file.size - maxInitialTailBytes : 0
-            shouldDropLeadingPartialLine = startOffset > 0
+            startOffset = file.size > maxInitialTailBytes ? file.size - maxInitialTailBytes - 1 : 0
+            shouldDropLeadingPartialLine = file.size > maxInitialTailBytes
         }
 
         guard let read = readData(from: file, offset: startOffset) else { return [] }
@@ -855,8 +853,8 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
         metadata: CostUsageScanner.CodexFileMetadata,
         contentAnchor: FileContentAnchor
     )? {
-        let startOffset = file.size > maxInitialTailBytes ? file.size - maxInitialTailBytes : 0
-        let shouldDropLeadingPartialLine = startOffset > 0
+        let startOffset = file.size > maxInitialTailBytes ? file.size - maxInitialTailBytes - 1 : 0
+        let shouldDropLeadingPartialLine = file.size > maxInitialTailBytes
 
         guard let read = readData(from: file, offset: startOffset) else { return nil }
         guard !read.data.isEmpty else {
@@ -890,7 +888,7 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
         shouldDropLeadingPartialLine: Bool
     ) -> (lines: [DecodedLine], nextOffset: UInt64) {
         var result = completeLineData(in: data, startOffset: startOffset)
-        if shouldDropLeadingPartialLine, !result.lines.isEmpty {
+        if shouldDropLeadingPartialLine, data.first != 0x0A, !result.lines.isEmpty {
             result.lines.removeFirst()
         }
 
@@ -1042,6 +1040,7 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
         }
 
         let age = now.timeIntervalSince(timestamp)
+        guard age >= -60 else { return false }
         if isShortLivedReplaySignal(activity.signal) {
             return age <= completedLookbackSeconds
         }

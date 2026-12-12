@@ -210,7 +210,7 @@ enum OpenAICookieIdentityVerifier {
             request.setValue("application/json", forHTTPHeaderField: "Accept")
 
             do {
-                let (data, response) = try await session.data(for: request)
+                let (data, response) = try await session.data(for: request, delegate: CredentialRequestNoRedirects())
                 guard let httpResponse = response as? HTTPURLResponse,
                       (200...299).contains(httpResponse.statusCode)
                 else {

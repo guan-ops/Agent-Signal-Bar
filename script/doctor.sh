@@ -936,7 +936,7 @@ PY
         "hooks": [
           {
             "type": "command",
-            "command": "'/old/path/scripts/codex-signal-hook' PreToolUse",
+            "command": "'/old/AgentSignalLight.app/Contents/Resources/scripts/codex-signal-hook' PreToolUse",
             "timeout": 5
           },
           {
@@ -959,7 +959,7 @@ JSON
         "hooks": [
           {
             "type": "command",
-            "command": "'/old/path/scripts/claude-code-signal-hook'",
+            "command": "'/old/AgentSignalLight.app/Contents/Resources/scripts/claude-code-signal-hook'",
             "timeout": 5
           },
           {
@@ -982,8 +982,8 @@ home = Path(sys.argv[1])
 codex_wrapper = sys.argv[2]
 claude_wrapper = sys.argv[3]
 checks = [
-    (home / ".codex/hooks.json", codex_wrapper, "old/path/scripts/codex-signal-hook", "echo keep-codex"),
-    (home / ".claude/settings.json", claude_wrapper, "old/path/scripts/claude-code-signal-hook", "echo keep-claude"),
+    (home / ".codex/hooks.json", codex_wrapper, "old/AgentSignalLight.app/Contents/Resources/scripts/codex-signal-hook", "echo keep-codex"),
+    (home / ".claude/settings.json", claude_wrapper, "old/AgentSignalLight.app/Contents/Resources/scripts/claude-code-signal-hook", "echo keep-claude"),
 ]
 for path, wrapper, stale, keep in checks:
     text = path.read_text()

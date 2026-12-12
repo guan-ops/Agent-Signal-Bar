@@ -26,12 +26,12 @@ public enum CodexDataPaths {
         roots.append((home.appendingPathComponent("Library/Developer/Xcode/CodingAssistant/codex/sessions"), "codex-xcode"))
         let products = (try? fileManager.contentsOfDirectory(at: home.appendingPathComponent("Library/Caches/JetBrains"),
             includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-        for product in products {
+        for product in products.sorted(by: { $0.path < $1.path }) {
             let name = product.lastPathComponent.lowercased()
             roots.append((product.appendingPathComponent("aia/codex/sessions"),
                           name.contains("idea") || name.contains("intellij") ? "codex-idea" : "codex-jetbrains"))
         }
         var seen = Set<String>()
-        return roots.filter { seen.insert($0.0.standardizedFileURL.path).inserted }
+        return roots.filter { seen.insert($0.0.standardizedFileURL.resolvingSymlinksInPath().path).inserted }
     }
 }

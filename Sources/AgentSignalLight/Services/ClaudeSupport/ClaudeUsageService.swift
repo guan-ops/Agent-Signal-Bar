@@ -185,7 +185,7 @@ enum ClaudeCredentialReader {
     }
 }
 
-private final class ClaudeNoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+final class CredentialRequestNoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
@@ -267,7 +267,7 @@ enum ClaudeHTTPTransport {
     static func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
-        let session = URLSession(configuration: configuration, delegate: ClaudeNoRedirects(), delegateQueue: nil)
+        let session = URLSession(configuration: configuration, delegate: CredentialRequestNoRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw ClaudeSupportError.invalidResponse }

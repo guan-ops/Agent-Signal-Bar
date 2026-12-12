@@ -117,7 +117,7 @@ enum CodexAccountManagerError: LocalizedError, Equatable {
         case let .unreadableAuthFile(path):
             return "Codex auth file could not be read at \(path)."
         case let .invalidAuthFile(path):
-            return "Codex auth file is not valid JSON at \(path)."
+            return "Invalid or incomplete Codex sign-in at \(path)."
         case .accountNotFound:
             return "Saved Codex account was not found."
         case .emptyStoredAuth:
@@ -232,6 +232,9 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
     private let managedHomeRootURL: URL
     private let loginRunner: any CodexAccountLoginRunning
     private let credentialStore: any SecretStoring
+    private let recoveryKeys: any SecretStoring
+    // Only accessed inside CodexActiveAuthFileCoordinator.withLock.
+    private var cachedRecoveryKey: SymmetricKey?
 
     init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -239,7 +242,8 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
         storeURL: URL? = nil,
         managedHomeRootURL: URL? = nil,
         loginRunner: any CodexAccountLoginRunning = CodexAccountLoginRunner(),
-        credentialStore: (any SecretStoring)? = nil
+        credentialStore: (any SecretStoring)? = nil,
+        allowKeychainInteraction: Bool = true
     ) {
         self.environment = environment
         self.fileManager = fileManager
@@ -247,15 +251,40 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
         self.storeURL = resolvedStoreURL
         self.managedHomeRootURL = managedHomeRootURL ?? Self.defaultManagedHomeRootURL(fileManager: fileManager)
         self.loginRunner = loginRunner
+        if storeURL != nil {
+            self.recoveryKeys = FileSecretStore(rootURL: resolvedStoreURL.deletingLastPathComponent()
+                .appendingPathComponent("fixture-recovery-key"), fileManager: fileManager)
+        } else {
+            self.recoveryKeys = KeychainSecretStore(service: "com.agentsignallight.codex-recovery",
+                                                    allowInteraction: allowKeychainInteraction)
+        }
         self.credentialStore = credentialStore ?? Self.defaultCredentialStore(
             explicitStoreURL: storeURL,
             resolvedStoreURL: resolvedStoreURL,
+            allowKeychainInteraction: allowKeychainInteraction,
             fileManager: fileManager
         )
     }
 
+    /// Replay only pending rotations that still belong to a saved account.
+    /// Never activate a login or touch a Keychain item during an ordinary launch.
+    func retryPendingCredentialsAtStartup() {
+        CodexActiveAuthFileCoordinator.withLock {
+            guard let accounts = try? loadAccountsWithoutCredentialMigration() else { return }
+            for account in accounts {
+                let fingerprint = account.authFingerprint
+                let url = persistedPendingRefreshURL(replacingAuthFingerprint: fingerprint)
+                guard fileManager.fileExists(atPath: url.path),
+                      let data = try? pendingRefreshedAuthData(replacingAuthFingerprint: fingerprint)
+                else { continue }
+                // A locked Keychain leaves the encrypted copy for a later attempt.
+                try? persistRefreshedAuthData(data, replacingAuthFingerprint: fingerprint)
+            }
+        }
+    }
+
     func loadState() throws -> CodexAccountState {
-        let accounts = try loadAccounts()
+        let accounts = try CodexActiveAuthFileCoordinator.withLock { try loadAccounts() }
         let current = try? currentAccount()
         return CodexAccountState(
             currentAccount: current,
@@ -391,7 +420,11 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
         )
         try storeAuthData(data, reference: credentialReference)
         accounts.append(account)
-        try storeAccounts(accounts)
+        do { try storeAccounts(accounts) }
+        catch {
+            try deleteStoredAuthData(for: account)
+            throw error
+        }
         return account
     }
 
@@ -403,8 +436,8 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
                 let activeSavedAccount = stateBeforeSwitch.activeSavedAccountID.flatMap { activeID in
                     stateBeforeSwitch.savedAccounts.first { $0.id == activeID }
                 }
-                let pendingRefreshMatchesCurrent = activeSavedAccount.flatMap { account in
-                    pendingRefreshedAuthData(
+                let pendingRefreshMatchesCurrent = try activeSavedAccount.flatMap { account in
+                    try pendingRefreshedAuthData(
                         replacingAuthFingerprint: account.authFingerprint
                     )
                 }.map(Self.fingerprint) == currentAccount.authFingerprint
@@ -431,42 +464,29 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
         replacingAuthFingerprint authFingerprint: String
     ) throws {
         try CodexActiveAuthFileCoordinator.withLock {
+            let identity = try parseAuthIdentity(data: data, authFileURL: authFileURL())
+            var accounts = try loadAccounts()
+            let refreshedFingerprint = Self.fingerprint(data)
+            let direct = accounts.firstIndex { $0.authFingerprint == authFingerprint }
+            let index = try direct ?? accounts.firstIndex { account in
+                guard let pendingData = try pendingRefreshedAuthData(
+                    replacingAuthFingerprint: account.authFingerprint
+                ) else { return false }
+                return Self.fingerprint(pendingData) == authFingerprint
+            }
+            guard let index else {
+                CodexActiveAuthFileCoordinator.clearRefreshedAuthData(replacingAuthFingerprint: authFingerprint)
+                removePersistedPendingRefresh(replacingAuthFingerprint: authFingerprint)
+                return
+            }
+            let existing = accounts[index]
+            try validate(identity, for: existing)
+            let pendingStorageFingerprint = existing.authFingerprint
             CodexActiveAuthFileCoordinator.rememberRefreshedAuthData(
-                data,
-                replacingAuthFingerprint: authFingerprint
+                data, replacingAuthFingerprint: pendingStorageFingerprint
             )
-            var pendingStorageFingerprint = authFingerprint
             do {
-                var accounts = try loadAccounts()
-                let refreshedFingerprint = Self.fingerprint(data)
-                let fingerprintIndex = accounts.firstIndex(where: { account in
-                    if account.authFingerprint == authFingerprint {
-                        return true
-                    }
-                    guard let pendingData = pendingRefreshedAuthData(
-                        replacingAuthFingerprint: account.authFingerprint
-                    ) else {
-                        return false
-                    }
-                    return Self.fingerprint(pendingData) == authFingerprint
-                })
-                guard let index = fingerprintIndex else {
-                    CodexActiveAuthFileCoordinator.clearRefreshedAuthData(
-                        replacingAuthFingerprint: authFingerprint
-                    )
-                    removePersistedPendingRefresh(
-                        replacingAuthFingerprint: authFingerprint
-                    )
-                    return
-                }
-
-                let existing = accounts[index]
-                pendingStorageFingerprint = existing.authFingerprint
                 if pendingStorageFingerprint != authFingerprint {
-                    CodexActiveAuthFileCoordinator.rememberRefreshedAuthData(
-                        data,
-                        replacingAuthFingerprint: pendingStorageFingerprint
-                    )
                     CodexActiveAuthFileCoordinator.clearRefreshedAuthData(
                         replacingAuthFingerprint: authFingerprint
                     )
@@ -474,7 +494,6 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
                         replacingAuthFingerprint: authFingerprint
                     )
                 }
-                let identity = try parseAuthIdentity(data: data, authFileURL: authFileURL())
                 let credentialReference = existing.credentialReference
                     ?? Self.credentialReference(for: existing.id)
                 let now = Date()
@@ -582,7 +601,11 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
             } else {
                 accounts.append(account)
             }
-            try storeAccounts(accounts)
+            do { try storeAccounts(accounts) }
+            catch {
+                if existing == nil { try deleteStoredAuthData(for: account) }
+                throw error
+            }
             if let existing {
                 CodexActiveAuthFileCoordinator.clearRefreshedAuthData(
                     replacingAuthFingerprint: existing.authFingerprint
@@ -618,7 +641,12 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
         let nextAccount = removesActiveAccount ? filtered.first : nil
         let nextCredential = try nextAccount.map(activationCredential(for:))
 
+        let original = removesActiveAccount ? try Data(contentsOf: authFileURL()) : nil
+        if let original, Self.fingerprint(original) != current?.authFingerprint {
+            throw CodexAccountManagerError.writeFailed(authFileURL().path)
+        }
         try storeAccounts(filtered)
+        var changedLogin = false
         do {
             if removesActiveAccount {
                 if let nextCredential {
@@ -626,11 +654,33 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
                 } else {
                     try removeActiveAuthData()
                 }
+                changedLogin = true
+            }
+            for account in removedAccounts {
+                let pending = persistedPendingRefreshURL(replacingAuthFingerprint: account.authFingerprint)
+                // The encrypted rotation can be newer than the Keychain copy.
+                // Keep it recoverable if deletion is denied and the row returns.
+                let backup = fileManager.fileExists(atPath: pending.path) ? try Data(contentsOf: pending) : nil
+                if backup != nil { try fileManager.removeItem(at: pending) }
+                do {
+                    try deleteStoredAuthData(for: account)
+                } catch {
+                    if let backup {
+                        try backup.write(to: pending, options: .atomic)
+                        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pending.path)
+                    }
+                    throw error
+                }
             }
         } catch {
-            // Auth writes are atomic. Roll back the list before deleting any
-            // credential if changing the active authentication fails.
             try storeAccounts(accounts)
+            // Never roll back over a login changed externally during the operation.
+            if changedLogin, let original {
+                let url = authFileURL()
+                let stillOurs = nextCredential.map { (try? Data(contentsOf: url)) == $0.data }
+                    ?? !fileManager.fileExists(atPath: url.path)
+                if stillOurs { try writeActiveAuthData(original) }
+            }
             throw error
         }
         if let nextAccount, let nextCredential {
@@ -640,10 +690,6 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
             CodexActiveAuthFileCoordinator.clearRefreshedAuthData(
                 replacingAuthFingerprint: account.authFingerprint
             )
-            removePersistedPendingRefresh(
-                replacingAuthFingerprint: account.authFingerprint
-            )
-            try? deleteStoredAuthData(for: account)
             if let managedHomeURL = managedHomeURL(for: account) {
                 try? removeManagedHomeIfSafe(at: managedHomeURL)
             }
@@ -665,11 +711,21 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
         return try saveCurrentAccount()
     }
 
+    private func validateIndex(_ document: StoreDocument) throws {
+        let accounts = document.accounts
+        let references = accounts.compactMap(\.credentialReference)
+        guard (0...Self.currentStoreVersion).contains(document.version),
+              Set(accounts.map(\.id)).count == accounts.count,
+              Set(references).count == references.count,
+              accounts.allSatisfy({ !$0.authFingerprint.isEmpty })
+        else { throw CocoaError(.fileReadCorruptFile) }
+    }
+
     private func loadAccounts() throws -> [CodexAccountProfile] {
         guard fileManager.fileExists(atPath: storeURL.path) else { return [] }
         let data = try Data(contentsOf: storeURL)
         let document = try JSONDecoder().decode(StoreDocument.self, from: data)
-        guard document.version <= Self.currentStoreVersion else { return [] }
+        try validateIndex(document)
         return try migrateAccountsIfNeeded(document.accounts)
     }
 
@@ -677,7 +733,7 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
         guard fileManager.fileExists(atPath: storeURL.path) else { return [] }
         let data = try Data(contentsOf: storeURL)
         let document = try JSONDecoder().decode(StoreDocument.self, from: data)
-        guard document.version <= Self.currentStoreVersion else { return [] }
+        try validateIndex(document)
         return document.accounts.sorted { lhs, rhs in
             if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
             return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
@@ -741,10 +797,18 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
     }
 
     private func activationCredential(for account: CodexAccountProfile) throws -> ActivationCredential {
-        let pending = pendingRefreshedAuthData(replacingAuthFingerprint: account.authFingerprint)
+        let pending = try pendingRefreshedAuthData(replacingAuthFingerprint: account.authFingerprint)
         let data = try pending ?? storedAuthData(for: account)
-        guard !data.isEmpty else { throw CodexAccountManagerError.emptyStoredAuth }
+        let identity = try parseAuthIdentity(data: data, authFileURL: authFileURL())
+        try validate(identity, for: account)
         return ActivationCredential(data: data, isPendingRefresh: pending != nil)
+    }
+
+    private func validate(_ identity: ParsedAuthIdentity, for account: CodexAccountProfile) throws {
+        guard account.credentialKind == .unknown || account.credentialKind == identity.credentialKind,
+              account.accountID == nil || normalize(account.accountID) == identity.accountID,
+              account.email == nil || identity.email == nil || account.email?.lowercased() == identity.email?.lowercased()
+        else { throw CodexAccountManagerError.invalidAuthFile(authFileURL().path) }
     }
 
     private func retryPendingCredentialPersistence(
@@ -780,6 +844,8 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
     private func storeAuthData(_ data: Data, reference: String) throws {
         do {
             try credentialStore.set(data, for: reference)
+            // Prepare while the Keychain is accessible. A later failure cannot force a plaintext backup.
+            _ = try? recoveryKey(create: true)
         } catch {
             throw CodexAccountManagerError.keychainFailure(error.localizedDescription)
         }
@@ -866,33 +932,55 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
         return "\(base) \(index)"
     }
 
+    private func recoveryKey(create: Bool) throws -> SymmetricKey {
+        if let cachedRecoveryKey { return cachedRecoveryKey }
+        let name = "pending-auth-v1"
+        let key: SymmetricKey
+        if let bytes = try recoveryKeys.data(for: name) {
+            guard bytes.count == 32 else { throw CocoaError(.fileReadCorruptFile) }
+            key = SymmetricKey(data: bytes)
+        } else {
+            guard create else { throw CodexAccountManagerError.missingStoredCredential }
+            key = SymmetricKey(size: .bits256)
+            try recoveryKeys.set(key.withUnsafeBytes { Data($0) }, for: name)
+        }
+        cachedRecoveryKey = key
+        return key
+    }
+
     private func pendingRefreshedAuthData(
         replacingAuthFingerprint authFingerprint: String
-    ) -> Data? {
-        if let inMemoryData = CodexActiveAuthFileCoordinator.refreshedAuthData(
-            replacingAuthFingerprint: authFingerprint
-        ), (try? parseAuthIdentity(data: inMemoryData, authFileURL: authFileURL())) != nil {
-            return inMemoryData
+    ) throws -> Data? {
+        if let data = CodexActiveAuthFileCoordinator.refreshedAuthData(replacingAuthFingerprint: authFingerprint) {
+            _ = try parseAuthIdentity(data: data, authFileURL: authFileURL())
+            return data
         }
-        let persistedURL = persistedPendingRefreshURL(
-            replacingAuthFingerprint: authFingerprint
-        )
-        guard let persistedData = try? Data(contentsOf: persistedURL),
-              (try? parseAuthIdentity(data: persistedData, authFileURL: authFileURL())) != nil
-        else {
-            try? fileManager.removeItem(at: persistedURL)
-            return nil
+        let url = persistedPendingRefreshURL(replacingAuthFingerprint: authFingerprint)
+        guard fileManager.fileExists(atPath: url.path) else { return nil }
+        let bytes = try Data(contentsOf: url)
+        let data: Data
+        if bytes.starts(with: Self.recoveryHeader) {
+            let box = try AES.GCM.SealedBox(combined: bytes.dropFirst(Self.recoveryHeader.count))
+            data = try AES.GCM.open(box, using: recoveryKey(create: false), authenticating: Data(authFingerprint.utf8))
+        } else {
+            // Migrate a legacy owner-only JSON file on its first authenticated read.
+            _ = try parseAuthIdentity(data: bytes, authFileURL: url)
+            try persistPendingRefresh(bytes, replacingAuthFingerprint: authFingerprint)
+            data = bytes
         }
-        return persistedData
+        _ = try parseAuthIdentity(data: data, authFileURL: url)
+        return data
     }
+
+    private static let recoveryHeader = Data("ASB-RECOVERY-1\n".utf8)
 
     private func persistPendingRefresh(
         _ data: Data,
         replacingAuthFingerprint authFingerprint: String
     ) throws {
-        // Emergency fallback for a temporarily unavailable Keychain. Codex's
-        // active auth.json is also a mode-0600 file; keep the same protection
-        // here and remove this copy as soon as Keychain persistence succeeds.
+        _ = try parseAuthIdentity(data: data, authFileURL: authFileURL())
+        let box = try AES.GCM.seal(data, using: recoveryKey(create: true), authenticating: Data(authFingerprint.utf8))
+        guard let sealed = box.combined else { throw CocoaError(.fileWriteUnknown) }
         let url = persistedPendingRefreshURL(
             replacingAuthFingerprint: authFingerprint
         )
@@ -902,7 +990,7 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
             [.posixPermissions: NSNumber(value: Int16(0o700))],
             ofItemAtPath: directory.path
         )
-        try data.write(to: url, options: .atomic)
+        try (Self.recoveryHeader + sealed).write(to: url, options: .atomic)
         try fileManager.setAttributes(
             [.posixPermissions: NSNumber(value: Int16(0o600))],
             ofItemAtPath: url.path
@@ -1077,10 +1165,11 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
         ])
 
         let hasOAuthTokens = stringValue(in: tokens, keys: ["access_token", "accessToken"]) != nil
+        guard hasOAuthTokens else { throw CodexAccountManagerError.invalidAuthFile(authFileURL.path) }
         return ParsedAuthIdentity(
             email: normalize(email),
             accountID: normalize(accountID),
-            credentialKind: hasOAuthTokens ? .oauth : .unknown,
+            credentialKind: .oauth,
             planName: normalize(planName)
         )
     }
@@ -1139,6 +1228,7 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
     private static func defaultCredentialStore(
         explicitStoreURL: URL?,
         resolvedStoreURL: URL,
+        allowKeychainInteraction: Bool,
         fileManager: FileManager
     ) -> any SecretStoring {
         if explicitStoreURL != nil {
@@ -1149,7 +1239,7 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
                 fileManager: fileManager
             )
         }
-        return KeychainSecretStore(service: "com.agentsignallight.codex-accounts")
+        return KeychainSecretStore(service: "com.agentsignallight.codex-accounts", allowInteraction: allowKeychainInteraction)
     }
 
     private static func defaultStoreURL(fileManager: FileManager) -> URL {

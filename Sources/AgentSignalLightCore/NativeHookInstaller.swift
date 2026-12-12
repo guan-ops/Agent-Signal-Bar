@@ -35,7 +35,11 @@ public struct NativeHookInstaller: Sendable {
         if !remove, Self.isTemporaryAppLocation(resources) { throw failure(Self.temporaryLocationMessage) }
         Self.lock.lock(); defer { Self.lock.unlock() }
         let specs = specifications(target: target, projectRoot: projectRoot)
-        let plans = try specs.map { try prepare($0, remove: remove) }
+        let record = try read(installLocationsURL)
+        let locations = try record.map { try JSONDecoder().decode([String: String].self, from: $0.data) } ?? [:]
+        let plans = try specs.map { spec in
+            try prepare(spec, remove: remove, previousWrapper: locations[spec.path.standardizedFileURL.path])
+        }
         guard install else { return plans.map { description($0, installed: false, backup: nil) }.joined(separator: "\n") }
         var applied: [(plan: Plan, written: Snapshot, backup: URL?)] = []
         var messages: [String] = []
@@ -56,6 +60,7 @@ public struct NativeHookInstaller: Sendable {
                 applied.append((plan, written, backup))
                 messages.append(description(plan, installed: true, backup: backup))
             }
+            try updateInstallLocations(specs, remove: remove, previous: locations, original: record)
         } catch {
             var rollbackErrors: [String] = []
             for item in applied.reversed() {
@@ -73,6 +78,31 @@ public struct NativeHookInstaller: Sendable {
         }
         for item in applied where item.backup != nil { pruneBackups(of: item.plan.spec.path) }
         return messages.joined(separator: "\n")
+    }
+
+    // The standalone uninstaller cannot infer historical selections from the current environment.
+    // Publish only after all config writes succeed, within the same rollback boundary.
+    private var installLocationsURL: URL {
+        home.appendingPathComponent("Library/Application Support/AgentSignalLight/hook-locations.json")
+    }
+
+    private func updateInstallLocations(_ specs: [Spec], remove: Bool, previous: [String: String],
+                                        original: Snapshot?) throws {
+        let url = installLocationsURL
+        var locations = previous
+        for spec in specs {
+            let path = spec.path.standardizedFileURL.path
+            if remove {
+                locations.removeValue(forKey: path)
+            } else {
+                locations[path] = spec.wrapper.path
+            }
+        }
+        guard locations != previous else { return }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        _ = try replace(url, data: encoder.encode(locations), expected: original, metadataSource: nil)
     }
 
     public static let temporaryLocationMessage =
@@ -129,7 +159,7 @@ public struct NativeHookInstaller: Sendable {
         return specs
     }
 
-    private func prepare(_ spec: Spec, remove: Bool) throws -> Plan {
+    private func prepare(_ spec: Spec, remove: Bool, previousWrapper: String?) throws -> Plan {
         if !remove, !FileManager.default.isExecutableFile(atPath: spec.wrapper.path) {
             throw failure("Bundled hook is missing or not executable: \(spec.wrapper.path)")
         }
@@ -152,7 +182,8 @@ public struct NativeHookInstaller: Sendable {
                 let matchesAllTools = ["", "*"].contains(block["matcher"] as? String ?? "")
                 let kept = items.filter { value in
                     guard let item = value as? [String: Any], let command = item["command"] as? String,
-                          owns(command, wrapper: spec.wrapper) else { return true }
+                          item["type"] as? String == "command", item["args"] == nil,
+                          owns(command, spec: spec, previousWrapper: previousWrapper) else { return true }
                     if wanted, matchesAllTools, !present.contains(event), isCurrent(command, spec: spec, event: event) {
                         present.insert(event)
                         return true
@@ -213,22 +244,24 @@ public struct NativeHookInstaller: Sendable {
         return canonical(URL(fileURLWithPath: executable)) == canonical(spec.wrapper)
     }
 
-    private func owns(_ command: String, wrapper: URL) -> Bool {
-        // Parse just the executable shell word, so trailing text never hides an owned registration.
-        var token = ""; var quote: Character?; var escape = false
-        for char in command.trimmingCharacters(in: .whitespacesAndNewlines) {
-            if escape { token.append(char); escape = false; continue }
-            if char == "\\", quote != "'" { escape = true; continue }
-            if let q = quote { if char == q { quote = nil } else { token.append(char) }; continue }
-            if char == "'" || char == "\"" { quote = char; continue }
-            if char.isWhitespace { break }; token.append(char)
+    private func owns(_ command: String, spec: Spec, previousWrapper: String?) -> Bool {
+        guard let words = Self.shellWords(command), let token = words.first, token.hasPrefix("/"),
+              words.count == 1 || (spec.codex && words.count == 2 && spec.events.contains(words[1])) else {
+            return false
         }
-        guard quote == nil, !escape else { return false }
-        let url = URL(fileURLWithPath: token)
-        guard url.lastPathComponent == wrapper.lastPathComponent else { return false }
-        return url.standardizedFileURL == wrapper.standardizedFileURL || url.deletingLastPathComponent().lastPathComponent == "scripts"
-            || ["agent-signal", "agentsignal", "agent signal", "ai agent状态栏红绿灯"].contains { token.lowercased().contains($0) }
+        let path = URL(fileURLWithPath: token).standardizedFileURL
+        guard path.lastPathComponent == spec.wrapper.lastPathComponent else { return false }
+        if token == previousWrapper || path.resolvingSymlinksInPath() == spec.wrapper.resolvingSymlinksInPath() { return true }
+        let parent = path.deletingLastPathComponent()
+        guard parent.lastPathComponent == "scripts" else { return false }
+        let root = parent.deletingLastPathComponent()
+        if ["Agent Signal Bar", "AgentSignalBar", "AgentSignalLight", "AgentSignalBar-状态栏红绿灯",
+            "AI Agent状态栏红绿灯"].contains(root.lastPathComponent) { return true }
+        return ["AgentSignalLight.app", "Agent Signal Bar.app", "AgentSignalBar.app"].contains {
+            root.path.hasSuffix("/" + $0 + "/Contents/Resources")
+        }
     }
+
     private func description(_ plan: Plan, installed: Bool, backup: URL?) -> String {
         var lines = ["[\(installed ? "installed" : "dry-run")] \(plan.spec.name): \(plan.changed ? "updated" : "already configured")",
                      "  file: \(plan.spec.path.path)", "  wrapper: \(plan.spec.wrapper.path)"]

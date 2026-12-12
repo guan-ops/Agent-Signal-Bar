@@ -229,8 +229,7 @@ struct LaunchAtLoginManager: Sendable {
         }
 
         if process.isRunning {
-            process.terminate()
-            process.waitUntilExit()
+            BoundedProcessTermination.terminate(process)
             return false
         }
 
@@ -252,8 +251,7 @@ struct LaunchAtLoginManager: Sendable {
         }
 
         if process.isRunning {
-            process.terminate()
-            process.waitUntilExit()
+            BoundedProcessTermination.terminate(process)
             throw LaunchAtLoginError.launchctlFailed("launchctl timed out")
         }
 

@@ -1070,7 +1070,7 @@ struct FloatingSignalPanelView: View {
         switch quota {
         case .codex(let value):
             if let credits = model.codexFloatingCredits { return CodexCreditsDisplay.badgeText(credits.remaining) }
-            return model.quotaPercentText(for: model.selectedQuotaBadgeWindowStatus(for: value))
+            return model.quotaPercentText(for: model.liveCodexBadgeWindow(value))
         case .codexCredits: return model.codexFloatingCredits.map { CodexCreditsDisplay.badgeText($0.remaining) } ?? "—"
         case .claude: return model.claudeFloatingBadgeText
         }
@@ -1081,7 +1081,7 @@ struct FloatingSignalPanelView: View {
         switch quota {
         case .codex(let value):
             if model.codexFloatingCredits != nil { return .accentColor }
-            remaining = model.selectedQuotaBadgeWindowStatus(for: value)?.remainingPercent
+            remaining = model.liveCodexBadgeWindow(value)?.remainingPercent
         case .codexCredits:
             guard let credits = model.codexFloatingCredits else { return .secondary }
             return credits.remaining > 0 ? .accentColor : ASBTone.critical.foreground
@@ -1103,7 +1103,7 @@ struct FloatingSignalPanelView: View {
             return "Claude · " + (model.claudeSelectedFloatingQuota.map { model.localizedClaudeText($0.title) + " · " } ?? "")
                 + quotaBadgeText(for: content) + " · " + model.claudeFloatingQuotaMessage
         }
-        guard model.selectedQuotaBadgeWindowStatus(for: quota) != nil else {
+        guard model.liveCodexBadgeWindow(quota) != nil else {
             return model.text(
                 "\(model.displayName(for: model.floatingSignalQuotaBadgeWindow))额度暂不可用，点击查看可用额度。",
                 "\(model.displayName(for: model.floatingSignalQuotaBadgeWindow)) quota is unavailable. Click to view available quota."

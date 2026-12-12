@@ -62,6 +62,17 @@ final class ConnectionRepairTests: XCTestCase {
         XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(contentsOf: f.claude)) as? NSDictionary, original as NSDictionary)
     }
 
+    func testHookCleanupPreservesForeignWrappersAndCompoundCommands() throws {
+        let f = try RepairFixture(); defer { f.clean() }
+        let own = NativeHookInstaller.shellQuote(f.resources.appendingPathComponent("scripts/claude-code-signal-hook").path)
+        let commands = ["/other/scripts/claude-code-signal-hook", own + " --other", own + " && echo keep"]
+        let original: [String: Any] = ["hooks": ["Stop": [["hooks": commands.map { ["type":"command", "command":$0] }]]]]
+        try f.write(original, to: f.claude)
+        _ = try f.installer.run(target: "claude", install: true)
+        _ = try f.installer.run(target: "claude", install: true, remove: true)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(contentsOf: f.claude)) as? NSDictionary, original as NSDictionary)
+    }
+
     func testNativeMigrationCleansLegacyWorktreeHooksAndPreservesForeignHooks() throws {
         let f = try RepairFixture(); defer { f.clean() }
         let owned = ["type": "command", "command": "'/old/Agent Signal Bar/scripts/claude-code-signal-hook'"]
@@ -319,6 +330,10 @@ final class ConnectionRepairTests: XCTestCase {
         let custom = f.root.appendingPathComponent("custom")
         let installer = NativeHookInstaller(resources: f.resources, home: f.root, environment: [:], selectedCodexPath: custom.path)
         _ = try installer.run(target: "codex", install: true)
+        let record = f.root.appendingPathComponent("Library/Application Support/AgentSignalLight/hook-locations.json")
+        let locations = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: record))
+        XCTAssertEqual(locations[installer.codexRoot.appendingPathComponent("hooks.json").standardizedFileURL.path],
+                       installer.resources.appendingPathComponent("scripts/codex-signal-hook").path)
         XCTAssertTrue(FileManager.default.fileExists(atPath: custom.appendingPathComponent("hooks.json").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.codex.path))
     }

@@ -6,6 +6,8 @@ public struct SessionRecord: Codable, Equatable, Sendable {
     public var lastEvent: String?
     public var updatedAt: Date
     public var quota: AgentQuotaStatus?
+    // Preserve signal ordering without changing the ISO-8601 format used by existing CLI clients.
+    var signalTimestamp: TimeInterval?
 
     public init(
         agent: String? = nil,
@@ -19,6 +21,7 @@ public struct SessionRecord: Codable, Equatable, Sendable {
         self.lastEvent = lastEvent
         self.updatedAt = updatedAt
         self.quota = quota
+        self.signalTimestamp = updatedAt.timeIntervalSince1970
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -27,6 +30,7 @@ public struct SessionRecord: Codable, Equatable, Sendable {
         case lastEvent = "last_event"
         case updatedAt = "updated_at"
         case quota
+        case signalTimestamp = "signal_timestamp"
     }
 }
 
