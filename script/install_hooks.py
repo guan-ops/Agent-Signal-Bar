@@ -128,6 +128,19 @@ class ConcurrentConfigChangeError(RuntimeError):
     """Raised when a config changes after it was read for a transaction."""
 
 
+def parse_hook_home(value: str) -> Path:
+    path = Path(value)
+    if not value.strip() or ".." in path.parts:
+        raise argparse.ArgumentTypeError("Expected a home directory without '..'")
+    try:
+        home = path.resolve()
+    except (OSError, RuntimeError) as error:
+        raise argparse.ArgumentTypeError("Unable to resolve hook home") from error
+    if home == home.parent:
+        raise argparse.ArgumentTypeError("The filesystem root cannot be used as a hook home")
+    return home
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Merge Agent Signal Bar hook commands into Codex and Claude Code JSON configs."
@@ -162,7 +175,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--home",
-        type=Path,
+        type=parse_hook_home,
         default=None,
         help="Home directory to use for config paths. Defaults to the current OS account home.",
     )
@@ -191,8 +204,6 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.include_recorded and not args.remove:
         parser.error("--include-recorded requires --remove")
-    args.explicit_home = args.home is not None
-    args.home = args.home or current_user_home()
     return args
 
 
@@ -1077,16 +1088,17 @@ def main() -> int:
         print(f"[rollback] restored {target} from {args.rollback.expanduser()}")
         return 0
 
+    home = args.home if args.home is not None else current_user_home()
     target_specs = specs_for(
-        args.home,
+        home,
         codex_scope=args.codex_scope,
         project_root=args.project_root.expanduser().resolve(),
     )
     if args.include_recorded:
         try:
-            record_path = args.home / "Library/Application Support/AgentSignalLight/hook-locations.json"
+            record_path = home / "Library/Application Support/AgentSignalLight/hook-locations.json"
             locations, record_snapshot = load_json(record_path)
-            custom = recorded_specs(locations, legacy_home=None if args.explicit_home else args.home)
+            custom = recorded_specs(locations, legacy_home=home if args.home is None else None)
         except (OSError, ValueError) as error:
             print(f"install_hooks.py: {error}", file=sys.stderr)
             return 1
@@ -1157,7 +1169,7 @@ def main() -> int:
         print_result(result, installed=should_install, backup=backup)
 
     if not args.skip_runtime_diagnostics and not args.remove and ("claude" in selected):
-        print_claude_runtime_diagnostics(args.home)
+        print_claude_runtime_diagnostics(home)
 
     if not should_install:
         action = "--remove --install" if args.remove else "--install"

@@ -91,9 +91,18 @@ class ClaudeWorktreeHookTests(unittest.TestCase):
 
     def test_uninstall_ignores_relative_or_traversing_legacy_selections(self):
         for value in ("relative", "~/../other", "/tmp/../other"):
-            with self.subTest(value=value), mock.patch.object(subprocess, "run", return_value=
-                    subprocess.CompletedProcess([], 0, stdout=value)):
+            preference = subprocess.CompletedProcess([], 0, stdout=value)
+            with self.subTest(value=value), mock.patch.object(subprocess, "run", return_value=preference):
                 self.assertEqual(install_hooks.recorded_specs({}, legacy_home=Path("/fixture")), {})
+
+    def test_explicit_home_rejects_empty_traversal_and_root_before_reading_configs(self):
+        for value in ("", "  ", "/", "/tmp/../other", "../relative"):
+            argv = ["install_hooks.py", "--home", value, "--remove", "--include-recorded", "--install"]
+            with self.subTest(value=value), mock.patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()), \
+                    mock.patch.object(install_hooks, "load_json") as load, self.assertRaises(SystemExit) as caught:
+                install_hooks.main()
+            self.assertEqual(caught.exception.code, 2)
+            load.assert_not_called()
 
     def test_new_install_keeps_worktree_management_with_claude(self) -> None:
         with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
