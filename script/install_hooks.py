@@ -1034,18 +1034,19 @@ def print_claude_runtime_diagnostics(home: Path) -> None:
         print("  note: Desktop app presence alone is not a Claude Code hook event; thinking/working states require Claude Code/local-agent hook events.")
 
 
-def recorded_specs(locations: dict[str, Any], *, include_environment: bool) -> dict[str, TargetSpec]:
+def recorded_specs(locations: dict[str, Any], *, legacy_home: Path | None) -> dict[str, TargetSpec]:
     paths = dict(locations)
-    if include_environment:
-        for key, filename in (("CODEX_HOME", "hooks.json"), ("CLAUDE_CONFIG_DIR", "settings.json")):
-            value = os.environ.get(key, "").strip()
-            if value:
-                paths.setdefault(str(Path(value).expanduser().absolute() / filename), "")
-        # Older builds tracked only the current selection in macOS preferences.
+    # The uninstalling shell's environment is not an installation record.
+    # Older builds tracked the selected directory only in macOS preferences.
+    if legacy_home is not None:
         selected = subprocess.run(["/usr/bin/defaults", "read", "com.agentsignallight.AgentSignalLight",
                                    "codexActivityDataDirectory"], capture_output=True, text=True, check=False)
         if selected.returncode == 0 and selected.stdout.strip():
-            paths.setdefault(str(Path(selected.stdout.strip()).expanduser().absolute() / "hooks.json"), "")
+            directory = Path(selected.stdout.strip())
+            if directory.parts and directory.parts[0] == "~":
+                directory = legacy_home.joinpath(*directory.parts[1:])
+            if directory.is_absolute() and ".." not in directory.parts:
+                paths.setdefault(str(directory / "hooks.json"), "")
     specs = {}
     for index, raw in enumerate(paths):
         path = Path(raw)
@@ -1085,7 +1086,7 @@ def main() -> int:
         try:
             record_path = args.home / "Library/Application Support/AgentSignalLight/hook-locations.json"
             locations, record_snapshot = load_json(record_path)
-            custom = recorded_specs(locations, include_environment=not args.explicit_home)
+            custom = recorded_specs(locations, legacy_home=None if args.explicit_home else args.home)
         except (OSError, ValueError) as error:
             print(f"install_hooks.py: {error}", file=sys.stderr)
             return 1

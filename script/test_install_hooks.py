@@ -67,6 +67,34 @@ class ClaudeWorktreeHookTests(unittest.TestCase):
                 self.assertEqual(json.loads(claude.read_text())["hooks"], {})
                 self.assertEqual(json.loads(record.read_text()), {})
 
+    def test_uninstall_ignores_unrecorded_shell_paths_and_uses_saved_selection(self):
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+            root = Path(folder)
+            home, unrelated = root / "account", root / "unrelated"
+            selected = home / "saved" / "hooks.json"
+            selected.parent.mkdir(parents=True)
+            unrelated.mkdir()
+            for target, wrapper in [(selected, install_hooks.CODEX_WRAPPER),
+                                    (unrelated / "hooks.json", install_hooks.CODEX_WRAPPER),
+                                    (unrelated / "settings.json", install_hooks.CLAUDE_WRAPPER)]:
+                command = f"'{wrapper}'" + (" Stop" if target.name == "hooks.json" else "")
+                target.write_text(json.dumps({"hooks": {"Stop": [install_hooks.hook_block(command, "Stop", "")]}}))
+            before = {file: file.read_bytes() for file in unrelated.iterdir()}
+            env = {name: str(unrelated) for name in ("HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR")}
+            preference = subprocess.CompletedProcess([], 0, stdout="~/saved\n")
+            with mock.patch.dict(os.environ, env), mock.patch.object(install_hooks, "current_user_home", return_value=home), \
+                    mock.patch.object(subprocess, "run", return_value=preference), redirect_stdout(io.StringIO()), \
+                    mock.patch.object(sys, "argv", ["install_hooks.py", "--include-recorded", "--remove", "--install"]):
+                self.assertEqual(install_hooks.main(), 0)
+            self.assertEqual(json.loads(selected.read_text())["hooks"], {})
+            self.assertEqual({file: file.read_bytes() for file in unrelated.iterdir()}, before)
+
+    def test_uninstall_ignores_relative_or_traversing_legacy_selections(self):
+        for value in ("relative", "~/../other", "/tmp/../other"):
+            with self.subTest(value=value), mock.patch.object(subprocess, "run", return_value=
+                    subprocess.CompletedProcess([], 0, stdout=value)):
+                self.assertEqual(install_hooks.recorded_specs({}, legacy_home=Path("/fixture")), {})
+
     def test_new_install_keeps_worktree_management_with_claude(self) -> None:
         with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
             spec = self.claude_spec(Path(directory))
