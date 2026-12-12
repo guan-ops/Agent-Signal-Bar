@@ -53,13 +53,14 @@ Item {
                 color: {
                     const s = root.displayState
                     const minimal = root.lampStyle === "macOS"
-                    const g = Theme.secondary
+                    // The classic housing is black even in a light theme.
+                    const g = minimal ? Theme.secondary : Qt.rgba(1, 1, 1, 1)
                     if (s === "paused") return Qt.rgba(g.r, g.g, g.b, minimal ? 0.72 : 0.36)
                     if (s === "stale") return Qt.rgba(g.r, g.g, g.b, minimal ? 0.50 : 0.28)
                     return minimal ? "transparent" : Qt.rgba(g.r, g.g, g.b, 0.22)
                 }
                 border.width: 0.5
-                border.color: root.lampStyle === "macOS" ? Qt.rgba(1, 1, 1, 0.92) : Qt.rgba(Theme.secondary.r, Theme.secondary.g, Theme.secondary.b, 0.10)
+                border.color: root.lampStyle === "macOS" ? Qt.rgba(1, 1, 1, 0.92) : Qt.rgba(1, 1, 1, 0.10)
             }
             // Glow.
             Rectangle {

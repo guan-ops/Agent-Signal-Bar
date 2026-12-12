@@ -126,7 +126,8 @@ struct AgentSignalCLI {
                     signal,
                     sessionID: sessionID,
                     agent: agent,
-                    lastEvent: parsed.event ?? eventName
+                    lastEvent: parsed.event ?? eventName,
+                    isolateSource: parsed.sessionID == nil
                 )
             case "claude-hook":
                 let parsed = try parse(Array(arguments.dropFirst()))
@@ -141,7 +142,8 @@ struct AgentSignalCLI {
                     signal,
                     sessionID: sessionID,
                     agent: parsed.agent ?? ClaudeHookAdapter.agentName(environment: ProcessInfo.processInfo.environment),
-                    lastEvent: parsed.event ?? ClaudeHookAdapter.displayEventName(eventName: eventName, payload: payload)
+                    lastEvent: parsed.event ?? ClaudeHookAdapter.displayEventName(eventName: eventName, payload: payload),
+                    isolateSource: parsed.sessionID == nil
                 )
             case "agent-hook", "generic-hook", "hook":
                 let parsed = try parse(Array(arguments.dropFirst()))
@@ -162,7 +164,8 @@ struct AgentSignalCLI {
                     signal,
                     sessionID: sessionID,
                     agent: agent,
-                    lastEvent: parsed.event ?? eventName
+                    lastEvent: parsed.event ?? eventName,
+                    isolateSource: parsed.sessionID == nil
                 )
             default:
                 if let signal = AgentSignal.normalized(command) {

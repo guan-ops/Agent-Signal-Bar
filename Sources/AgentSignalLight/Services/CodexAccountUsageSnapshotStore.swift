@@ -113,6 +113,7 @@ struct CodexAccountUsageSnapshot: Codable, Equatable, Sendable {
 /// user. Those files do not carry a trustworthy saved-account identity, so the
 /// ledger must never be stored in (or restored from) an account-owned record.
 struct CodexDeviceTokenUsageSnapshot: Codable, Equatable, Sendable {
+    var sourceDirectory: String? = nil
     var tokenUsage: AgentTokenUsage?
     var tokenUsageSessionID: String?
     var tokenUsageUpdatedAt: Date?
@@ -139,26 +140,30 @@ final class CodexAccountUsageSnapshotStore: @unchecked Sendable {
     private static let currentVersion = 2
     nonisolated(unsafe) static var defaultFileURLOverride: URL?
 
+    private static let writer = DispatchQueue(label: "com.agentsignallight.codex-snapshot", qos: .utility)
+    static func flushPendingWrites() { writer.sync {} }
     private let fileURL: URL
+    private let writesInBackground: Bool
     private let fileManager: FileManager
 
     init(fileURL: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
+        writesInBackground = fileURL == nil && Self.defaultFileURLOverride == nil
         self.fileURL = fileURL
             ?? Self.defaultFileURLOverride
             ?? Self.defaultURL(fileManager: fileManager)
     }
 
     func snapshot(for account: CodexCurrentAccount) -> CodexAccountUsageSnapshot? {
-        loadDocument().snapshots.first { $0.matches(account) }
+        Self.writer.sync { loadDocument().snapshots.first { $0.matches(account) } }
     }
 
     func deviceTokenSnapshot() -> CodexDeviceTokenUsageSnapshot? {
-        loadDocument().deviceTokenSnapshot
+        Self.writer.sync { loadDocument().deviceTokenSnapshot }
     }
 
     func store(
-        account: CodexCurrentAccount,
+        account: CodexCurrentAccount?,
         quota: AgentQuotaStatus?,
         credits: CodexCreditStatus?,
         resetCredits: CodexRateLimitResetCreditsSnapshot? = nil,
@@ -177,43 +182,37 @@ final class CodexAccountUsageSnapshotStore: @unchecked Sendable {
         tokenActivityCacheVersion: Int?,
         tokenActivityDays: [CodexTokenActivityDay],
         tokenActivityExcludedSessionCount: Int? = nil,
+        sourceDirectory: String? = nil,
         updatedAt: Date = Date()
     ) {
-        var document = loadDocument()
-        var snapshots = document.snapshots
-        let snapshot = CodexAccountUsageSnapshot(
-            accountKey: account.usageSnapshotKey,
-            email: account.normalizedUsageEmail,
-            accountID: account.normalizedUsageAccountID,
-            authFingerprint: account.authFingerprint,
-            quota: Self.accountScopedQuota(quota),
-            credits: credits,
-            resetCredits: resetCredits,
-            usageFetchState: usageFetchState,
-            resetCreditsFetchState: resetCreditsFetchState,
-            // These fields remain decodable solely for migration from version 1.
-            // New account records intentionally contain no device token ledger.
-            tokenUsage: nil,
-            liveTokenUsageScanBaseline: nil,
-            unscannedLiveTokenCarry: nil,
-            liveTokenCounters: nil,
-            unscannedLiveTokenCarryByDay: nil,
-            liveTokenUsageScanCutoff: nil,
-            liveTokenScanWatermarks: nil,
-            legacyUnscopedTokenFloor: nil,
-            tokenActivityCacheVersion: nil,
-            tokenActivityDays: [],
-            updatedAt: updatedAt
-        )
-
-        if let index = snapshots.firstIndex(where: { $0.matches(account) }) {
-            snapshots[index] = snapshot
-        } else {
-            snapshots.append(snapshot)
+        let snapshot = account.map { account in
+            CodexAccountUsageSnapshot(
+                accountKey: account.usageSnapshotKey,
+                email: account.normalizedUsageEmail,
+                accountID: account.normalizedUsageAccountID,
+                authFingerprint: account.authFingerprint,
+                quota: Self.accountScopedQuota(quota),
+                credits: credits,
+                resetCredits: resetCredits,
+                usageFetchState: usageFetchState,
+                resetCreditsFetchState: resetCreditsFetchState,
+                // These fields remain decodable solely for migration from version 1.
+                // New account records intentionally contain no device token ledger.
+                tokenUsage: nil,
+                liveTokenUsageScanBaseline: nil,
+                unscannedLiveTokenCarry: nil,
+                liveTokenCounters: nil,
+                unscannedLiveTokenCarryByDay: nil,
+                liveTokenUsageScanCutoff: nil,
+                liveTokenScanWatermarks: nil,
+                legacyUnscopedTokenFloor: nil,
+                tokenActivityCacheVersion: nil,
+                tokenActivityDays: [],
+                updatedAt: updatedAt
+            )
         }
-        document.version = Self.currentVersion
-        document.snapshots = snapshots
-        document.deviceTokenSnapshot = Self.makeDeviceTokenSnapshot(
+
+        var device = Self.makeDeviceTokenSnapshot(
             tokenUsage: tokenUsage,
             tokenUsageSessionID: tokenUsageSessionID,
             tokenUsageUpdatedAt: tokenUsageUpdatedAt,
@@ -229,7 +228,8 @@ final class CodexAccountUsageSnapshotStore: @unchecked Sendable {
             tokenActivityExcludedSessionCount: tokenActivityExcludedSessionCount,
             updatedAt: updatedAt
         )
-        storeDocument(document)
+        device.sourceDirectory = sourceDirectory
+        commit(device: device, account: snapshot)
     }
 
     func storeDeviceTokenSnapshot(
@@ -246,11 +246,13 @@ final class CodexAccountUsageSnapshotStore: @unchecked Sendable {
         tokenActivityCacheVersion: Int?,
         tokenActivityDays: [CodexTokenActivityDay],
         tokenActivityExcludedSessionCount: Int? = nil,
+        sourceDirectory: String? = nil,
         updatedAt: Date = Date()
     ) {
-        var document = loadDocument()
-        document.version = Self.currentVersion
-        document.deviceTokenSnapshot = Self.makeDeviceTokenSnapshot(
+        store(
+            account: nil,
+            quota: nil,
+            credits: nil,
             tokenUsage: tokenUsage,
             tokenUsageSessionID: tokenUsageSessionID,
             tokenUsageUpdatedAt: tokenUsageUpdatedAt,
@@ -264,19 +266,51 @@ final class CodexAccountUsageSnapshotStore: @unchecked Sendable {
             tokenActivityCacheVersion: tokenActivityCacheVersion,
             tokenActivityDays: tokenActivityDays,
             tokenActivityExcludedSessionCount: tokenActivityExcludedSessionCount,
+            sourceDirectory: sourceDirectory,
             updatedAt: updatedAt
         )
-        storeDocument(document)
+    }
+
+    private func commit(device: CodexDeviceTokenUsageSnapshot, account: CodexAccountUsageSnapshot?) {
+        let work: @Sendable () -> Void = { [self] in
+            var document = loadDocument()
+            if let account {
+                document.snapshots.removeAll { $0.accountKey == account.accountKey }
+                document.snapshots.append(account)
+            }
+            document.version = Self.currentVersion
+            var ordered = device
+            ordered.liveTokenCounters?.sort { $0.key < $1.key }
+            ordered.unscannedLiveTokenCarryByDay?.sort { ($0.key ?? "") < ($1.key ?? "") }
+            document.deviceTokenSnapshot = ordered
+            storeDocument(document)
+        }
+        if writesInBackground { Self.writer.async(execute: work) }
+        else { Self.writer.sync(execute: work) }
+    }
+
+    func discardCookieSnapshots() {
+        Self.writer.sync {
+            var document = loadDocument()
+            let count = document.snapshots.count
+            document.snapshots.removeAll {
+                $0.usageFetchState?.source == .manualCookie || $0.usageFetchState?.source == .browserCookie
+                    || $0.quota?.source == .manualCookie || $0.quota?.source == .browserCookie
+            }
+            if document.snapshots.count != count { storeDocument(document) }
+        }
     }
 
     func remove(for account: CodexAccountProfile) {
-        var document = loadDocument()
-        document.snapshots.removeAll { $0.matches(account) }
-        storeDocument(document)
+        Self.writer.sync {
+            var document = loadDocument()
+            document.snapshots.removeAll { $0.matches(account) }
+            storeDocument(document)
+        }
     }
 
     func removeAll() {
-        try? fileManager.removeItem(at: fileURL)
+        Self.writer.sync { try? fileManager.removeItem(at: fileURL) }
     }
 
     private func loadDocument() -> StoreDocument {

@@ -112,6 +112,7 @@ public:
 
     // `roots`: folders holding rollout-*.jsonl files (searched recursively).
     explicit CodexScanner(QStringList roots);
+    void clearMemo();
     Report scan(qint64 nowMs, int days, const ModelsDevCatalog *catalog);
 
     // parseCodexFileCancellable for one file (no resolver: forks are left unresolved). `readOk` is
@@ -145,6 +146,7 @@ public:
     // Roots looked up again on every scan, so history folders created later (a new Claude desktop
     // session) are found. Called on the scanning thread.
     explicit ClaudeScanner(std::function<QStringList()> roots);
+    void clearMemo();
     Report scan(qint64 nowMs, int days, const ModelsDevCatalog *catalog);
 
     static QList<Row> parseFile(const QString &path, const DayRange &range, const ModelsDevCatalog *catalog,

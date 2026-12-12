@@ -68,10 +68,13 @@ final class ClaudeSupportModel: ObservableObject {
     private var lastRefresh: Date?
     private var refreshTask: Task<Void, Never>?
     private var switchingTask: Task<Void, Never>?
+    private var switchOperationID: UUID?
+    private let switchWaitLimit: Duration
 
     init(defaults: UserDefaults = .standard, service: ClaudeUsageService = .init(),
          readCredentials: @escaping @Sendable (Bool) throws -> ClaudeCredential = { try ClaudeCredentialReader.read(allowPrompt: $0) },
          loginRunner: @escaping @Sendable (URL) async throws -> Void = { try await ClaudeLoginRunner.run($0) },
+         switchWaitLimit: Duration = .seconds(120),
          historyLoader: HistoryLoader? = nil,
          webService: ClaudeWebUsageService = .init(), webSecrets: (any SecretStoring)? = nil,
          browserImporter: @escaping @Sendable (String) async throws -> String = { try await ClaudeWebCookie.importFromBrowser($0) },
@@ -80,6 +83,7 @@ final class ClaudeSupportModel: ObservableObject {
          quotaHistory: ClaudeQuotaHistory? = nil,
          notificationHandler: @escaping @Sendable (ClaudeQuotaNotice, Bool) -> Void = { ClaudeQuotaNotifications.deliver($0, english: $1) }) {
         self.loginRunner = loginRunner
+        self.switchWaitLimit = switchWaitLimit
         defaults.removeObject(forKey: "claude.usageSource")
         defaults.removeObject(forKey: "claude.webBrowser")
         self.readCredentials = readCredentials
@@ -433,10 +437,6 @@ final class ClaudeSupportModel: ObservableObject {
             now: now, options: options, checkCancellation: checkCancellation)
     }
 
-    /// A hung switch must not lock refresh, sign-in and install forever. The external
-    /// credential transaction is never killed; only the interface stops waiting for it.
-    nonisolated static let switchWaitLimit: Duration = .seconds(120)
-
     func switchAccount(_ number: Int) {
         guard swapEnabled, supportsAccountSwitching, swapIssue == nil, !isSwitching, !isLoggingIn,
               accounts.contains(where: { $0.number == number && ClaudeAccountPresentation.canActivate($0) }),
@@ -444,13 +444,16 @@ final class ClaudeSupportModel: ObservableObject {
         resetIdentity()
         switchIssue = nil
         isSwitching = true
+        let operationID = UUID()
+        switchOperationID = operationID
+        let waitLimit = switchWaitLimit
         let generation = generation
         switchingTask = Task { [weak self] in
             let watchdog = Task { [weak self] in
-                try? await Task.sleep(for: Self.switchWaitLimit)
-                guard !Task.isCancelled, let self, self.generation == generation, self.isSwitching else { return }
-                self.isSwitching = false
-                self.switchIssue = Self.message(ClaudeSupportError.timedOut)
+                // The external writer still owns the login until it exits.
+                try? await Task.sleep(for: waitLimit)
+                guard !Task.isCancelled, let self, self.switchOperationID == operationID else { return }
+                self.switchIssue = "切换仍在运行，等它结束后才能再次更改账号。 / Account switch is still running. Wait for it to finish before changing accounts."
             }
             defer { watchdog.cancel() }
             let result: Result<Void, Error> = await Task.detached {
@@ -461,10 +464,13 @@ final class ClaudeSupportModel: ObservableObject {
                     return .success(())
                 } catch { return .failure(error) }
             }.value
-            guard let self else { return }
+            guard let self, self.switchOperationID == operationID else { return }
+            self.switchOperationID = nil
+            self.switchIssue = nil
             self.isSwitching = false
-            guard self.generation == generation else { return }
-            if case .failure(let error) = result { self.switchIssue = Self.message(error) } else { self.switchIssue = nil }
+            self.switchingTask = nil
+            guard self.generation == generation else { self.refresh(force: true); return }
+            if case .failure(let error) = result { self.switchIssue = Self.message(error) }
             self.refresh(force: true)
         }
     }

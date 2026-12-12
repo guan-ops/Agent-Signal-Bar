@@ -28,8 +28,10 @@ Window {
         if (askPermission) permissionInstall = false
         if (visibility === Window.Minimized) showNormal()
         else show()
-        raise()
-        requestActivate()
+        if (!(win.flags & Qt.WindowDoesNotAcceptFocus)) {
+            raise()
+            requestActivate()
+        }
     }
     onVisibleChanged: if (visible) App.applyWindowFrame(win)
     // Closing the window is "Remind Me Later"; a download carries on in the background.

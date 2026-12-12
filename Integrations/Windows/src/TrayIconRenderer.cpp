@@ -26,7 +26,9 @@ void drawLamp(QPainter &p, const QPointF &center, double diameter, asb::LampColo
     using namespace asb;
     const bool minimal = spec.style == QLatin1String("macOS");
     const DisplayState state = displayState(spec.signal);
-    const QColor secondary = foreground;
+    // Only unframed icons sit directly on the taskbar. Classic lamps
+    // always need light discs against their own black housing.
+    const QColor secondary = spec.style == QLatin1String("trafficLight") ? QColor(Qt::white) : foreground;
     const double r = diameter / 2;
 
     // Base disc (TrafficSignalLamp.inactiveFill / baseStrokeColor).

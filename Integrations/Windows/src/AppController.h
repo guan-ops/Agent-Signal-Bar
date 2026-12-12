@@ -158,6 +158,7 @@ public:
     // Dark title bar following the theme, and rounded corners. The Windows app has no liquid
     // glass (Mica / Acrylic backdrop): its windows stay opaque.
     Q_INVOKABLE void applyWindowFrame(QWindow *window) const;
+    Q_INVOKABLE bool captureExposed(QWindow *window) const;
     Q_INVOKABLE QString settingsFilePath() const;
     Q_INVOKABLE void checkCodexConnection();
     Q_INVOKABLE void checkClaudeHook();
@@ -286,6 +287,7 @@ private:
     QVariantMap m_usageMap;
     QuotaService *m_quota = nullptr;
     QVariantMap m_quotaMap;
+    QTimer m_badgeExpiry;
     QVariantMap m_claudeUi;
     QString m_claudeUiState; // ClaudeUiMonitor state key, "" when the check is off
     UpdateService *m_updater = nullptr;

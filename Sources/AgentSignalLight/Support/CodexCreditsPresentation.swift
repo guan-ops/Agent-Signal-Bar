@@ -31,6 +31,15 @@ enum CodexCreditsDisplay {
 }
 
 extension MenuBarStatusModel {
+    func liveCodexBadgeWindow(_ quota: AgentQuotaStatus, now: Date = Date()) -> AgentQuotaWindowStatus? {
+        guard !isMonitoringPaused, !isCodexAccountActionRunning, latestAgentQuota == quota,
+              codexUsageFetchState?.isStale != true, codexUsageFetchState?.errorMessage == nil,
+              (-60..<300).contains(now.timeIntervalSince(quota.updatedAt)),
+              let window = selectedQuotaBadgeWindowStatus(for: quota),
+              window.resetsAt.map({ $0 > now }) ?? true else { return nil }
+        return window
+    }
+
     var codexFloatingCredits: CodexCreditStatus? {
         guard let credits = latestCodexCredits,
               CodexCreditsDisplay.isFresh(credits, fetchState: codexUsageFetchState, now: Date()) else { return nil }

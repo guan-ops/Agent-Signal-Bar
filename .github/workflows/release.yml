@@ -6,11 +6,25 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  validate:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Check release tag, build number and notes
+        run: ./script/check_release_tag.sh "$GITHUB_REF_NAME" --main-ref origin/main
+
   release:
-    name: Build release artifacts
+    name: Build macOS release artifacts
+    needs: validate
     runs-on: macos-26
     environment: release
 
@@ -19,11 +33,6 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
-
-      # docs/VERSIONING.md: the tag must equal VERSION, sit on main, follow the previous tag and
-      # raise BUILD. Fails before anything is built or a draft release is created.
-      - name: Check release tag
-        run: ./script/check_release_tag.sh "$GITHUB_REF_NAME" --main-ref origin/main
 
       - name: Select Xcode
         run: |
@@ -106,17 +115,13 @@ jobs:
       - name: Verify checksums
         run: shasum -a 256 -c dist/AgentSignalBar-SHA256SUMS.txt
 
-      # Immutable releases are on for this repository: once a release is published, no asset can be
-      # added and its tag can never be reused. So this creates a draft, the windows job adds its
-      # files to it, and a maintainer publishes the draft after checking every asset
-      # (docs/GITHUB_RELEASES.md). Without draft: true the action would publish right after upload.
-      - name: Create draft GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+      - name: Stage macOS files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Agent Signal Bar ${{ github.ref_name }}
-          body_path: dist/release-notes.md
-          draft: true
-          files: |
+          name: release-macos
+          if-no-files-found: error
+          path: |
+            dist/release-notes.md
             dist/AgentSignalBar.zip
             dist/AgentSignalBar.dmg
             dist/appcast.xml
@@ -126,12 +131,9 @@ jobs:
             dist/AgentSignalBar-release-manifest.json
             dist/AgentSignalBar-SHA256SUMS.txt
 
-  # The Windows build (Integrations/Windows), added to the draft release the macOS job created. Its
-  # appcast is signed with the same SPARKLE_PRIVATE_KEY; WINDOWS_CERTIFICATE_PFX (base64 .pfx) and
-  # WINDOWS_CERTIFICATE_PASSWORD are optional and add Authenticode signatures.
   windows:
     name: Build Windows release artifacts
-    needs: release
+    needs: validate
     runs-on: windows-2022
     environment: release
 
@@ -173,9 +175,54 @@ jobs:
             if ((Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLower() -ne $hash) { throw "Checksum mismatch: $name" }
           }
 
-      # gh release upload resolves a draft release by its pending tag name.
-      - name: Upload to the draft GitHub Release
-        shell: pwsh
+      - name: Stage Windows files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-windows
+          if-no-files-found: error
+          path: |
+            dist/AgentSignalBar-v*-windows-x64-setup.exe
+            dist/AgentSignalBar-v*-windows-x64.zip
+            dist/AgentSignalBar-windows-x64-appcast.xml
+            dist/AgentSignalBar-windows-SHA256SUMS.txt
+
+  draft:
+    name: Verify both platforms and prepare a draft
+    needs: [release, windows]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Download both verified builds
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Verify local checksums and draft assets
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload $env:GITHUB_REF_NAME (Get-ChildItem dist -File).FullName --clobber
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          assets=(
+            AgentSignalBar.zip AgentSignalBar.dmg appcast.xml
+            "AgentSignalBar-$tag-macos-universal.zip" "AgentSignalBar-$tag-macos-universal.dmg"
+            AgentSignalBar-macos-universal-appcast.xml AgentSignalBar-release-manifest.json
+            AgentSignalBar-SHA256SUMS.txt
+            "AgentSignalBar-$tag-windows-x64-setup.exe" "AgentSignalBar-$tag-windows-x64.zip"
+            AgentSignalBar-windows-x64-appcast.xml AgentSignalBar-windows-SHA256SUMS.txt
+          )
+          for file in release-notes.md "${assets[@]}"; do test -s "dist/$file"; done
+          sha256sum --strict -c dist/AgentSignalBar-SHA256SUMS.txt
+          cd dist
+          sha256sum --strict -c AgentSignalBar-windows-SHA256SUMS.txt
+          gh release create "$tag" --draft --verify-tag --title "Agent Signal Bar $tag" \
+            --notes-file release-notes.md "${assets[@]}"
+          gh release view "$tag" --json assets --jq '.assets[].name' > ../uploaded.txt
+          diff -u <(printf '%s\n' "${assets[@]}" | sort) <(sort ../uploaded.txt)
+          # A maintainer checks the draft and publishes it manually (docs/GITHUB_RELEASES.md).

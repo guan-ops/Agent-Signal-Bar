@@ -55,6 +55,12 @@ bool writeProtected(const QString &path, const QByteArray &plain) {
     return file.open(QIODevice::WriteOnly) && file.write(*cipher) == cipher->size() && file.commit();
 }
 
+bool removeProtected(const QString &path) {
+    if (QFile::remove(path)) return true;
+    const QFileInfo remaining(path);
+    return !remaining.exists() && !remaining.isSymLink();
+}
+
 std::optional<QByteArray> readProtected(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return std::nullopt;

@@ -192,7 +192,7 @@ public final class SignalStateStore: @unchecked Sendable {
 
     public func readSnapshot() -> SignalSnapshot {
         do {
-            return try withStateLock {
+            return try withStateLock(timeout: 0.25) {
                 try readSnapshotLocked(persistingRuntimeChanges: true)
             }
         } catch {
@@ -258,13 +258,33 @@ public final class SignalStateStore: @unchecked Sendable {
         agent: String? = nil,
         lastEvent: String? = nil,
         updatedAt: Date = Date(),
-        quota: AgentQuotaStatus? = nil
+        quota: AgentQuotaStatus? = nil,
+        isolateSource: Bool = false
     ) throws -> SignalSnapshot {
         try withStateLock {
             let now = Date()
-            let eventDate = updatedAt
             var document = try readDocument()
-            let existingBeforePrune = document.sessions[sessionID]
+            guard updatedAt.timeIntervalSince(now) <= 60 else {
+                prepareSnapshotDocument(&document, now: now)
+                return document.snapshot(stateFileURL: stateFileURL)
+            }
+            let eventDate = updatedAt
+            // Keep the public ID for unambiguous hooks, but never take over another source's ID.
+            var resolvedID = sessionID
+            if isolateSource, let agent, !agent.isEmpty {
+                let scoped = agent + ":" + sessionID
+                if document.sessions[scoped]?.agent == agent
+                    || document.sessions[sessionID].map({ $0.agent != agent }) == true {
+                    resolvedID = scoped
+                    while let owner = document.sessions[resolvedID], owner.agent != agent {
+                        resolvedID = agent + ":" + resolvedID
+                    }
+                }
+            }
+            let sessionID = resolvedID
+            let existingBeforePrune = document.sessions[sessionID].flatMap { record in
+                record.updatedAt.timeIntervalSince(now) <= 60 ? record : nil
+            }
 
             if shouldIgnoreOutOfOrderEvent(
                 existing: existingBeforePrune,
@@ -444,7 +464,8 @@ private extension SignalStateStore {
 
         document.sessions = previousSessions.filter { _, record in
             let ttlSeconds = runtimeTTLSeconds(for: record.signal)
-            let shouldKeep = now.timeIntervalSince(record.updatedAt) <= ttlSeconds
+            let age = now.timeIntervalSince(record.updatedAt)
+            let shouldKeep = age >= -60 && age <= ttlSeconds
             if !shouldKeep && shouldExpiredSessionMarkStateStale(record.signal) {
                 removedNonCompletedSession = true
             }
@@ -511,7 +532,8 @@ private extension SignalStateStore {
         updatedAt eventDate: Date
     ) -> Bool {
         guard let existing else { return false }
-        return existing.updatedAt > eventDate
+        let last = existing.signalTimestamp ?? existing.updatedAt.timeIntervalSince1970
+        return last <= Date().timeIntervalSince1970 + 60 && last > eventDate.timeIntervalSince1970
     }
 
     func shouldIgnoreCompletedSessionReplay(
@@ -666,8 +688,13 @@ private extension SignalStateStore {
         try writeSecureAtomicData(data, to: stateFileURL)
     }
 
-    func withStateLock<T>(_ body: () throws -> T) throws -> T {
-        Self.processLock.lock()
+    // Reads can retry on the next tick. Give a burst of writers enough time to
+    // drain the queue, while bounding both waits with the same deadline.
+    func withStateLock<T>(timeout: TimeInterval = 5, _ body: () throws -> T) throws -> T {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        guard Self.processLock.lock(before: Date().addingTimeInterval(timeout)) else {
+            throw SignalStateStoreError.cannotAcquireLock(stateFileURL.path, ETIMEDOUT)
+        }
         defer { Self.processLock.unlock() }
         try prepareStateDirectory()
         let directory = stateFileURL.deletingLastPathComponent()
@@ -698,14 +725,14 @@ private extension SignalStateStore {
         var lock = flock()
         lock.l_type = Int16(F_WRLCK)
         lock.l_whence = Int16(SEEK_SET)
-        while fcntl(fileDescriptor, F_SETLKW, &lock) != 0 {
+        while fcntl(fileDescriptor, F_SETLK, &lock) != 0 {
             let errorCode = errno
-            if errorCode == EINTR {
-                continue
+            let retry = errorCode == EINTR || errorCode == EACCES || errorCode == EAGAIN
+            guard retry, ProcessInfo.processInfo.systemUptime < deadline else {
+                Darwin.close(fileDescriptor)
+                throw SignalStateStoreError.cannotAcquireLock(lockURL.path, retry ? ETIMEDOUT : errorCode)
             }
-
-            Darwin.close(fileDescriptor)
-            throw SignalStateStoreError.cannotAcquireLock(lockURL.path, errorCode)
+            Thread.sleep(forTimeInterval: 0.005)
         }
         defer {
             var unlock = flock()

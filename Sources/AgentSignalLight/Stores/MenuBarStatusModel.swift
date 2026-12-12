@@ -538,7 +538,7 @@ final class MenuBarStatusModel: ObservableObject {
     private let performsAccountSwitchBackgroundRefreshes: Bool
     private let nowProvider: @Sendable () -> Date
     private let codexPlatformPresenceMonitor: CodexPlatformPresenceMonitor
-    private let openAICookieStore: KeychainSecretStore
+    private let openAICookieStore: any SecretStoring
     private let updateChecker: GitHubReleaseUpdateChecker
     private let stateReloadQueue = DispatchQueue(label: "com.agentsignallight.state-reload")
     private let codexDesktopPollQueue: DispatchQueue
@@ -563,6 +563,9 @@ final class MenuBarStatusModel: ObservableObject {
     private var isStateReloadQueued = false
     private var isCodexDesktopPollInFlight = false
     private var isTokenActivityScanInFlight = false
+    private var lastAccountDiscoveryAt: Date?
+    private var batchingUsageUpdates = false
+    private var usageWritePending = false
     private var codexUsageRefreshGeneration = 0
     private var activeCodexUsageRefreshGeneration: Int?
     private var codexUsageRefreshPending = false
@@ -684,7 +687,7 @@ final class MenuBarStatusModel: ObservableObject {
     init(
         store: SignalStateStore = SignalStateStore(),
         userDefaults: UserDefaults = .standard,
-        startsMonitoring: Bool = true,
+        startsMonitoring: Bool = false,
         launchAtLoginManager: LaunchAtLoginManager = LaunchAtLoginManager(),
         hookInstallManager: HookInstallManager = HookInstallManager(),
         diagnosticsExportManager: DiagnosticsExportManager = DiagnosticsExportManager(),
@@ -698,6 +701,7 @@ final class MenuBarStatusModel: ObservableObject {
         codexRPCStatusProbe: any CodexRPCStatusProbing = CodexRPCStatusProbe(),
         codexServiceStatusFetcher: any CodexServiceStatusFetching = CodexServiceStatusFetcher(),
         codexRateLimitFetcher: CodexRateLimitFetcher? = nil,
+        openAICookieStore: any SecretStoring = KeychainSecretStore(service: "com.agentsignallight.openai-cookie"),
         codexTokenActivityScanner: (any CodexTokenActivityScanning)? = nil,
         tokenActivityScanObserver: ((TokenActivityScanDisposition) -> Void)? = nil,
         performsAccountSwitchBackgroundRefreshes: Bool = true,
@@ -733,7 +737,6 @@ final class MenuBarStatusModel: ObservableObject {
         self.performsAccountSwitchBackgroundRefreshes = performsAccountSwitchBackgroundRefreshes
         self.nowProvider = nowProvider
         self.codexPlatformPresenceMonitor = codexPlatformPresenceMonitor
-        let openAICookieStore = KeychainSecretStore(service: "com.agentsignallight.openai-cookie")
         self.openAICookieStore = openAICookieStore
         self.updateChecker = updateChecker
         self.codexDeviceObservationStartedAt = nowProvider()
@@ -1049,14 +1052,9 @@ final class MenuBarStatusModel: ObservableObject {
                 updatedAt: observation.updatedAt
             )
         }
-        isLaunchAtLoginEnabled = startsMonitoring && launchAtLoginManager.isEnabled
         refreshCodexAccounts()
         hydrateCodexUsageSnapshotForCurrentAccount()
         hydrateCodexDeviceTokenSnapshot()
-        if shouldApplyPreferenceDefaults && startsMonitoring {
-            enableLaunchAtLoginByDefaultIfNeeded()
-            userDefaults.set(Self.preferenceDefaultsVersion, forKey: "settingsPreferenceDefaultsVersion")
-        }
         currencyObservation = costCurrency.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -1065,7 +1063,18 @@ final class MenuBarStatusModel: ObservableObject {
         }
         guard startsMonitoring else { return }
         Task { [weak self] in await self?.costCurrency.refreshIfNeeded() }
-        desktopAppSessions = filteredPlatformPresenceSessions(codexPlatformPresenceMonitor.detectSessions())
+        isLaunchAtLoginChangeRunning = true
+        Task { [weak self, launchAtLoginManager] in
+            let enabled = await Task.detached(priority: .utility) { launchAtLoginManager.isEnabled }.value
+            guard let self else { return }
+            self.isLaunchAtLoginEnabled = enabled
+            self.isLaunchAtLoginChangeRunning = false
+            if shouldApplyPreferenceDefaults {
+                self.enableLaunchAtLoginByDefaultIfNeeded()
+                self.userDefaults.set(Self.preferenceDefaultsVersion, forKey: "settingsPreferenceDefaultsVersion")
+            }
+        }
+        pollDesktopAppPresence()
         watcher = StateFileWatcher(stateFileURL: snapshot.stateFileURL) { [weak self] in
             self?.reloadFromWatcher()
         }
@@ -1260,14 +1269,14 @@ final class MenuBarStatusModel: ObservableObject {
         do {
             try codexAccountManager.removeAccount(id: account.id)
             codexUsageSnapshotStore.remove(for: account)
-            applyCodexAccountState(try codexAccountManager.loadState())
-            if removesActiveAccount {
+            let identityChanged = applyCodexAccountState(try codexAccountManager.loadState())
+            if removesActiveAccount || identityChanged {
                 prepareCodexUsageAfterAccountChange()
                 codexProviderAccountEmail = nil
                 codexProviderPlanName = nil
                 codexProviderServiceStatusText = nil
                 codexProviderDetailsCheckedAt = nil
-                if codexCurrentAccount != nil {
+                if codexCurrentAccount != nil && performsAccountSwitchBackgroundRefreshes {
                     refreshCodexProviderDetails(force: true)
                     pollCodexRateLimitsIfNeeded(force: true)
                     refreshTokenActivityIfNeeded()
@@ -1903,12 +1912,23 @@ final class MenuBarStatusModel: ObservableObject {
         userDefaults.set(mode.rawValue, forKey: "statusMenuMode")
     }
 
+    private func invalidateCookieUsage() {
+        invalidateCodexUsageRefresh()
+        let source = codexUsageFetchState?.source
+        if source == .browserCookie || source == .manualCookie
+            || latestAgentQuota?.source == .manualCookie || latestAgentQuota?.source == .browserCookie
+            || codexCurrentAccount == nil {
+            clearLatestAgentQuotaCache()
+        }
+        codexUsageSnapshotStore.discardCookieSnapshots()
+    }
+
     func setCodexUsageDataSource(_ source: CodexUsageDataSource) {
         let resolvedSource = source.resolvedSelectableValue
         guard codexUsageDataSource != resolvedSource else { return }
         codexUsageDataSource = resolvedSource
         userDefaults.set(resolvedSource.rawValue, forKey: "codexUsageDataSource")
-        invalidateCodexUsageRefresh()
+        invalidateCookieUsage()
         lastError = nil
         pollCodexRateLimitsIfNeeded(force: true)
     }
@@ -1918,12 +1938,12 @@ final class MenuBarStatusModel: ObservableObject {
         guard codexOpenAICookieMode != resolvedMode else { return }
         codexOpenAICookieMode = resolvedMode
         userDefaults.set(resolvedMode.rawValue, forKey: "codexOpenAICookieMode")
-        invalidateCodexUsageRefresh()
+        invalidateCookieUsage()
         pollCodexRateLimitsIfNeeded(force: true)
     }
 
-    func setCodexManualOpenAICookieHeader(_ header: String) {
-        codexManualOpenAICookieHeader = header
+    @discardableResult
+    func setCodexManualOpenAICookieHeader(_ header: String) -> Bool {
         do {
             if header.isEmpty {
                 try openAICookieStore.delete(key: Self.manualOpenAICookieKey)
@@ -1932,12 +1952,15 @@ final class MenuBarStatusModel: ObservableObject {
             }
             userDefaults.removeObject(forKey: Self.legacyManualOpenAICookieUserDefaultsKey)
         } catch {
-            lastError = text(
-                "无法保存 OpenAI Cookie：\(error.localizedDescription)",
-                "Could not save OpenAI Cookie: \(error.localizedDescription)"
-            )
+            lastError = header.isEmpty
+                ? text("无法清除 OpenAI Cookie：\(error.localizedDescription)", "Could not clear OpenAI Cookie: \(error.localizedDescription)")
+                : text("无法保存 OpenAI Cookie：\(error.localizedDescription)", "Could not save OpenAI Cookie: \(error.localizedDescription)")
+            return false
         }
-        invalidateCodexUsageRefresh()
+        lastError = nil
+        codexManualOpenAICookieHeader = header
+        invalidateCookieUsage()
+        return true
     }
 
     var resolvedCodexDataDirectory: String {
@@ -1985,6 +2008,7 @@ final class MenuBarStatusModel: ObservableObject {
         codexDataDirectory = selected
         userDefaults.set(selected, forKey: CodexDataPaths.preferenceKey)
         invalidateCodexDevicePollContext()
+        invalidateCodexLiveObservationContext()
         invalidateTokenActivityScan()
         clearLatestAgentTokenUsageCache()
         clearTokenActivityCache()
@@ -1993,6 +2017,8 @@ final class MenuBarStatusModel: ObservableObject {
         lastCodexActivityAt = nil; codexConnectionHealth = nil
         codexDesktopActivityMonitor = CodexDesktopActivityMonitor(selectedPath: selected, replaysInitialHistory: true)
         codexTokenActivityScanner = CodexTokenActivityScanner(selectedPath: selected)
+        // Also replace the persisted ledger when a new scan is paused or unavailable.
+        persistCodexUsageSnapshotForCurrentAccount()
         checkConnections()
         refreshTokenActivityIfNeeded(force: true)
     }
@@ -2232,10 +2258,10 @@ final class MenuBarStatusModel: ObservableObject {
     }
 
     func clearDebugCookieCache() {
-        codexManualOpenAICookieHeader = ""
-        try? openAICookieStore.delete(key: Self.manualOpenAICookieKey)
-        userDefaults.removeObject(forKey: Self.legacyManualOpenAICookieUserDefaultsKey)
-        lastCodexRateLimitFetchAt = nil
+        guard setCodexManualOpenAICookieHeader("") else {
+            debugCacheMessage = lastError
+            return
+        }
         debugCacheMessage = text("已清除保存的 OpenAI Cookie。", "Saved OpenAI Cookie cleared.")
         appendDebugLog("saved OpenAI cookie cleared")
     }
@@ -2389,6 +2415,7 @@ final class MenuBarStatusModel: ObservableObject {
         userDefaults.set(enabled, forKey: "isLowPowerModeEnabled")
         animationFrameSkipCounter = 0
         animationClock.reset()
+        guard startsBackgroundMonitoring else { return }
         restartTimers()
         reload()
         pollCodexDesktopActivity()
@@ -3404,6 +3431,14 @@ final class MenuBarStatusModel: ObservableObject {
                           !self.isMonitoringPaused
                     else {
                         return
+                    }
+                    self.batchingUsageUpdates = true
+                    defer {
+                        self.batchingUsageUpdates = false
+                        if self.usageWritePending {
+                            self.usageWritePending = false
+                            self.persistCodexUsageSnapshotForCurrentAccount()
+                        }
                     }
                     self.codexConnectionHealth = pollResult.connection
                     if let latest = pollResult.activities.compactMap(\.timestamp).max() {
@@ -4432,9 +4467,17 @@ final class MenuBarStatusModel: ObservableObject {
         // Account discovery and quota requests must agree about identity.
         // Do not let the fetcher discover unrelated credentials when the model
         // has no account. Explicit Cookie routing remains available.
+        let now = Date()
+        if codexCurrentAccount == nil,
+           force || lastAccountDiscoveryAt.map({ now.timeIntervalSince($0) >= 15 }) != false {
+            lastAccountDiscoveryAt = now
+            if let state = try? codexAccountManager.loadMetadataState(), state.currentAccount != nil,
+               applyCodexAccountState(state) {
+                prepareCodexUsageAfterAccountChange()
+            }
+        }
         guard !codexUsageRequiresLogin else { return }
 
-        let now = Date()
         if !force,
            let lastCodexRateLimitFetchAt,
            now.timeIntervalSince(lastCodexRateLimitFetchAt) < Self.codexRateLimitRefreshInterval {
@@ -4491,6 +4534,13 @@ final class MenuBarStatusModel: ObservableObject {
                     return
                 }
                 if let fetchError = error as? CodexRateLimitFetchError,
+                   case .missingCredentials = fetchError, expectedAccountFingerprint != nil,
+                   let state = try? self.codexAccountManager.loadMetadataState(), state.currentAccount == nil {
+                    _ = self.applyCodexAccountState(state)
+                    self.prepareCodexUsageAfterAccountChange()
+                    return
+                }
+                if let fetchError = error as? CodexRateLimitFetchError,
                    case .credentialsChanged = fetchError {
                     do {
                         self.applyCodexAccountState(try self.codexAccountManager.loadMetadataState())
@@ -4539,15 +4589,15 @@ final class MenuBarStatusModel: ObservableObject {
                 errorMessage: nil,
                 isStale: false
             )
+            self.latestCodexCredits = usageStatus.credits
             if let quota { self.updateLatestAgentQuota(quota) }
             else {
                 // Credits only: no rate window may survive from an earlier response.
                 self.latestAgentQuota = nil
                 self.userDefaults.removeObject(forKey: Self.cachedLatestAgentQuotaKey)
                 self.clearStoredRemoteCodexQuota()
+                self.persistCodexUsageSnapshotForCurrentAccount()
             }
-            self.latestCodexCredits = usageStatus.credits
-            self.persistCodexUsageSnapshotForCurrentAccount()
 
             if let quota { do {
                 let snapshot = try store.applySessionQuota(
@@ -4605,6 +4655,13 @@ final class MenuBarStatusModel: ObservableObject {
                 guard self.isCodexDesktopMonitoringEnabled,
                       !self.isMonitoringPaused
                 else {
+                    return
+                }
+                if let fetchError = error as? CodexRateLimitFetchError,
+                   case .missingCredentials = fetchError, expectedAccountFingerprint != nil,
+                   let state = try? self.codexAccountManager.loadMetadataState(), state.currentAccount == nil {
+                    _ = self.applyCodexAccountState(state)
+                    self.prepareCodexUsageAfterAccountChange()
                     return
                 }
                 if let fetchError = error as? CodexRateLimitFetchError,
@@ -5898,6 +5955,15 @@ final class MenuBarStatusModel: ObservableObject {
             return
         }
 
+        if let source = snapshot.sourceDirectory {
+            guard source == deviceUsageDirectory else {
+                clearLatestAgentTokenUsageCache()
+                return
+            }
+        } else if !codexDataDirectory.isEmpty {
+            clearLatestAgentTokenUsageCache()
+            return
+        }
         let now = nowProvider()
         let hasCompatibleActivityCache =
             snapshot.tokenActivityCacheVersion == CodexTokenActivityScanner.currentCacheVersion
@@ -6079,7 +6145,15 @@ final class MenuBarStatusModel: ObservableObject {
             && cursor?.sourceChangeTimeNanoseconds != nil
     }
 
+    private var deviceUsageDirectory: String {
+        CodexDataPaths.primaryRoot(selectedPath: codexDataDirectory).resolvingSymlinksInPath().path
+    }
+
     private func persistCodexUsageSnapshotForCurrentAccount() {
+        if batchingUsageUpdates {
+            usageWritePending = true
+            return
+        }
         let counterSnapshots = liveTokenCounters.map { key, state in
             CodexLiveTokenCounterSnapshot(
                 key: key,
@@ -6091,7 +6165,6 @@ final class MenuBarStatusModel: ObservableObject {
                 observationCursor: state.observationCursor
             )
         }
-        .sorted { $0.key < $1.key }
         let carrySnapshots = unscannedLiveTokenCarries.map { key, carry in
             CodexLiveTokenCarrySnapshot(
                 key: key,
@@ -6102,7 +6175,6 @@ final class MenuBarStatusModel: ObservableObject {
                 observationCursor: carry.observationCursor
             )
         }
-        .sorted { ($0.key ?? "") < ($1.key ?? "") }
         let watermarkSnapshots = liveTokenScanWatermarks.map {
             CodexLiveTokenScanWatermarkSnapshot(
                 sessionID: $0.sessionID,
@@ -6119,8 +6191,9 @@ final class MenuBarStatusModel: ObservableObject {
         let latestCounter = liveTokenCounters[
             Self.liveTokenSessionKey(latestAgentTokenUsageSessionID)
         ]
+        let now = nowProvider()
         let carryTotal = unscannedLiveTokenCarries.values
-            .filter { Calendar.current.isDate($0.day, inSameDayAs: nowProvider()) }
+            .filter { Calendar.current.isDate($0.day, inSameDayAs: now) }
             .map(\.totalTokens)
             .reduce(0, +)
         let legacyFloor = legacyUnscopedTokenFloor.map {
@@ -6129,45 +6202,30 @@ final class MenuBarStatusModel: ObservableObject {
                 day: $0.day
             )
         }
-        if let account = codexCurrentAccount {
-            codexUsageSnapshotStore.store(
-                account: account,
-                quota: latestAgentQuota,
-                credits: latestCodexCredits,
-                resetCredits: latestCodexResetCredits,
-                usageFetchState: codexUsageFetchState,
-                resetCreditsFetchState: codexResetCreditsFetchState,
-                tokenUsage: latestAgentTokenUsage,
-                tokenUsageSessionID: latestAgentTokenUsageSessionID,
-                tokenUsageUpdatedAt: latestAgentTokenUsageUpdatedAt,
-                liveTokenUsageScanBaseline: latestCounter?.scannedBaseline,
-                unscannedLiveTokenCarry: carryTotal,
-                liveTokenCounters: counterSnapshots,
-                unscannedLiveTokenCarryByDay: carrySnapshots,
-                liveTokenUsageScanCutoff: liveTokenUsageScanCutoff,
-                liveTokenScanWatermarks: watermarkSnapshots,
-                legacyUnscopedTokenFloor: legacyFloor,
-                tokenActivityCacheVersion: CodexTokenActivityScanner.currentCacheVersion,
-                tokenActivityDays: tokenActivityDays,
-                tokenActivityExcludedSessionCount: tokenActivityExcludedSessionCount
-            )
-        } else {
-            codexUsageSnapshotStore.storeDeviceTokenSnapshot(
-                tokenUsage: latestAgentTokenUsage,
-                tokenUsageSessionID: latestAgentTokenUsageSessionID,
-                tokenUsageUpdatedAt: latestAgentTokenUsageUpdatedAt,
-                liveTokenUsageScanBaseline: latestCounter?.scannedBaseline,
-                unscannedLiveTokenCarry: carryTotal,
-                liveTokenCounters: counterSnapshots,
-                unscannedLiveTokenCarryByDay: carrySnapshots,
-                liveTokenUsageScanCutoff: liveTokenUsageScanCutoff,
-                liveTokenScanWatermarks: watermarkSnapshots,
-                legacyUnscopedTokenFloor: legacyFloor,
-                tokenActivityCacheVersion: CodexTokenActivityScanner.currentCacheVersion,
-                tokenActivityDays: tokenActivityDays,
-                tokenActivityExcludedSessionCount: tokenActivityExcludedSessionCount
-            )
-        }
+        // A late quota from another saved account may not relabel device-wide history.
+        let ownerMatches = latestAgentQuota?.accountScopeID.map { $0 == codexActiveSavedAccountID } ?? true
+        codexUsageSnapshotStore.store(
+            account: ownerMatches ? codexCurrentAccount : nil,
+            quota: latestAgentQuota,
+            credits: latestCodexCredits,
+            resetCredits: latestCodexResetCredits,
+            usageFetchState: codexUsageFetchState,
+            resetCreditsFetchState: codexResetCreditsFetchState,
+            tokenUsage: latestAgentTokenUsage,
+            tokenUsageSessionID: latestAgentTokenUsageSessionID,
+            tokenUsageUpdatedAt: latestAgentTokenUsageUpdatedAt,
+            liveTokenUsageScanBaseline: latestCounter?.scannedBaseline,
+            unscannedLiveTokenCarry: carryTotal,
+            liveTokenCounters: counterSnapshots,
+            unscannedLiveTokenCarryByDay: carrySnapshots,
+            liveTokenUsageScanCutoff: liveTokenUsageScanCutoff,
+            liveTokenScanWatermarks: watermarkSnapshots,
+            legacyUnscopedTokenFloor: legacyFloor,
+            tokenActivityCacheVersion: CodexTokenActivityScanner.currentCacheVersion,
+            tokenActivityDays: tokenActivityDays,
+            tokenActivityExcludedSessionCount: tokenActivityExcludedSessionCount,
+            sourceDirectory: deviceUsageDirectory
+        )
     }
 
     @discardableResult
@@ -6746,13 +6804,16 @@ final class MenuBarStatusModel: ObservableObject {
     }
 
     private static func loadManualOpenAICookieHeader(
-        secretStore: KeychainSecretStore,
+        secretStore: any SecretStoring,
         userDefaults: UserDefaults,
         allowsUserInteraction: Bool = true
     ) -> String {
-        let storedValue = allowsUserInteraction
-            ? try? secretStore.string(for: manualOpenAICookieKey)
-            : try? secretStore.nonInteractiveString(for: manualOpenAICookieKey)
+        let storedValue: String?
+        if !allowsUserInteraction, let keychain = secretStore as? KeychainSecretStore {
+            storedValue = try? keychain.nonInteractiveString(for: manualOpenAICookieKey)
+        } else {
+            storedValue = try? secretStore.string(for: manualOpenAICookieKey)
+        }
         if let value = storedValue,
            !value.isEmpty {
             userDefaults.removeObject(forKey: legacyManualOpenAICookieUserDefaultsKey)

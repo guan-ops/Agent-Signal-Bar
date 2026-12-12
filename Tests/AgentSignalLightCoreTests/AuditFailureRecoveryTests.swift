@@ -72,6 +72,67 @@ final class AuditFailureRecoveryTests: XCTestCase {
         XCTAssertEqual(try CostUsageCacheIO.loadRequired(provider: .codex, cacheRoot: cacheRoot).dayContext, .current)
     }
 
+    func testStartupRetriesOnlyPendingCredentialsAndNeverActivatesAnotherAccount() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let secrets = RecoverySecretStore()
+        func manager() -> CodexAccountManager {
+            CodexAccountManager(environment: ["CODEX_HOME": root.path],
+                storeURL: root.appendingPathComponent("accounts.json"), credentialStore: secrets,
+                allowKeychainInteraction: false)
+        }
+        let file = root.appendingPathComponent("auth.json")
+        try Data(#"{"tokens":{"access_token":"initial","account_id":"one"}}"#.utf8).write(to: file)
+        let first = manager()
+        let saved = try first.saveCurrentAccount()
+        let rotated = Data(#"{"tokens":{"access_token":"updated","account_id":"one"}}"#.utf8)
+        let other = Data(#"{"tokens":{"access_token":"other","account_id":"two"}}"#.utf8)
+        try other.write(to: file)
+        secrets.failsSet = true
+        try first.persistRefreshedAuthData(rotated, replacingAuthFingerprint: saved.authFingerprint)
+        CodexActiveAuthFileCoordinator.clearRefreshedAuthData(replacingAuthFingerprint: saved.authFingerprint)
+        secrets.failsSet = false
+        let restarted = manager()
+        restarted.retryPendingCredentialsAtStartup()
+        restarted.retryPendingCredentialsAtStartup()
+        let reference = try XCTUnwrap(saved.credentialReference)
+        XCTAssertTrue(secrets.values[reference] == rotated)
+        XCTAssertTrue(try Data(contentsOf: file) == other)
+        let pending = root.appendingPathComponent("PendingCodexCredentialRefreshes")
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: pending.path).isEmpty)
+    }
+
+    func testRejectedCredentialDeletionCanBeRetriedWithoutLosingTheCurrentLogin() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let secrets = RecoverySecretStore()
+        let manager = CodexAccountManager(environment: ["CODEX_HOME": root.path],
+            storeURL: root.appendingPathComponent("accounts.json"), credentialStore: secrets)
+        let file = root.appendingPathComponent("auth.json")
+        let login = Data(#"{"OPENAI_API_KEY":"fixture"}"#.utf8)
+        try login.write(to: file)
+        let account = try manager.saveCurrentAccount()
+        let fresh = Data(#"{"OPENAI_API_KEY":"fixture-refreshed"}"#.utf8)
+        secrets.failsSet = true
+        try manager.persistRefreshedAuthData(fresh, replacingAuthFingerprint: account.authFingerprint)
+        secrets.failsSet = false
+        CodexActiveAuthFileCoordinator.clearRefreshedAuthData(replacingAuthFingerprint: account.authFingerprint)
+        let pending = root.appendingPathComponent("PendingCodexCredentialRefreshes")
+        let fileName = try XCTUnwrap(FileManager.default.contentsOfDirectory(atPath: pending.path).first)
+        let recovery = pending.appendingPathComponent(fileName)
+        let backup = try Data(contentsOf: recovery)
+        secrets.failsDelete = true
+        XCTAssertThrowsError(try manager.removeAccount(id: account.id))
+        XCTAssertEqual(try manager.loadState().activeSavedAccountID, account.id)
+        XCTAssertTrue(try Data(contentsOf: file) == login)
+        XCTAssertTrue(try Data(contentsOf: recovery) == backup)
+        secrets.failsDelete = false
+        try manager.removeAccount(id: account.id)
+        XCTAssertTrue(secrets.values.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: recovery.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testRemovingActiveAccountRollsBackWhenAuthRemovalFails() throws {
         try assertRemovalRollback(hasNextAccount: false)
     }
@@ -147,6 +208,7 @@ final class AuditFailureRecoveryTests: XCTestCase {
             _ = try await manager.authenticateManagedAccount()
             XCTFail("Expected injected save/parse failure")
         } catch {}
+        XCTAssertTrue(secrets.values.isEmpty)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: managed.path), [])
     }
 
@@ -197,6 +259,7 @@ private final class RecoverySecretStore: SecretStoring, @unchecked Sendable {
     var values: [String: Data] = [:]
     var deletedKeys: [String] = []
     var failsSet = false
+    var failsDelete = false
     func data(for key: String) throws -> Data? { values[key] }
     func string(for key: String) throws -> String? { values[key].flatMap { String(data: $0, encoding: .utf8) } }
     func set(_ data: Data, for key: String) throws {
@@ -204,7 +267,11 @@ private final class RecoverySecretStore: SecretStoring, @unchecked Sendable {
         values[key] = data
     }
     func set(_ string: String, for key: String) throws { try set(Data(string.utf8), for: key) }
-    func delete(key: String) throws { deletedKeys.append(key); values.removeValue(forKey: key) }
+    func delete(key: String) throws {
+        if failsDelete { throw RecoveryInjectedError.failure }
+        deletedKeys.append(key)
+        values.removeValue(forKey: key)
+    }
 }
 
 private struct RecoveryLoginRunner: CodexAccountLoginRunning {

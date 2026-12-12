@@ -59,6 +59,14 @@ Session fields:
 | `signal` | yes | One of the supported signal names. |
 | `last_event` | no | Last source event that produced the signal. |
 | `updated_at` | yes | ISO-8601 session update time. |
+| `signal_timestamp` | no | Unix seconds with fractions for ordering signals written by the macOS app. Older records fall back to `updated_at`. |
+
+Hook commands keep the original session ID when it is unambiguous. If another
+source already uses the same ID, its new peer gets a source prefix. Subsequent
+events from that peer keep the prefixed ID. An explicit `--session` still
+targets the given ID. Both platforms ignore signals dated more than 60 seconds
+into the future. Windows stores milliseconds directly in `updated_at`.
+
 
 Bare CLI signal commands that do not pass `--session` are stored as session id `manual` with agent `manual` and event `ManualSet`. This keeps manual testing and menu buttons inside the same aggregation model as Codex, Claude Code, and local scripts. Manual `idle` / `reset` clears sessions instead of leaving a stale manual session behind.
 

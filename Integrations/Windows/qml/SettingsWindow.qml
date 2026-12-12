@@ -31,8 +31,10 @@ Window {
         // show() leaves a minimized window minimized.
         if (visibility === Window.Minimized) showNormal()
         else show()
-        raise()
-        requestActivate()
+        if (!(win.flags & Qt.WindowDoesNotAcceptFocus)) {
+            raise()
+            requestActivate()
+        }
     }
     onVisibleChanged: if (visible) App.applyWindowFrame(win)
     // The theme preference and, while it follows the system, a Windows light/dark switch:

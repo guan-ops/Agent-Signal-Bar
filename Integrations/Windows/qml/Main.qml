@@ -34,71 +34,130 @@ QtObject {
     }
 
     Component.onCompleted: {
-        if (App.captureDir.length > 0) captureTimer.start()
+        if (App.captureDir.length > 0) {
+            pending = captureSteps()
+            captureTimer.start()
+        }
         else if (!App.prefs.statusBarEnabled) settings.open("")
     }
 
     // ---- Capture mode -------------------------------------------------------------
-    // Grabs complete asynchronously on the next rendered frame, so every save gets a
-    // settle step before the window is hidden or the language/theme changes.
-    function grabStep(win, name) { return [() => save(win, name), () => {}] }
-    function save(win, name) {
-        const ok = win.contentItem.grabToImage(result => {
-            if (!result.saveToFile(App.captureDir + "/" + name + ".png")) console.warn("capture: could not save", name)
-        })
-        if (!ok) console.warn("capture: grab failed for", name, "visible", win.visible, win.width, win.height)
-    }
-    function settingsStep(page, name) {
-        return [() => { settings.open(page) }].concat(grabStep(settings, name))
-    }
+    // Keep each surface exposed for the whole series. In particular, never
+    // resize a D3D11 floating window in the same step as hiding it.
     function captureSteps() {
-        let steps = []
-        for (const variant of [{ lang: "zh-Hans", theme: "dark", tag: "zh-CN-dark" },
-                               { lang: "en", theme: "dark", tag: "en-dark" },
-                               { lang: "zh-Hans", theme: "light", tag: "zh-CN-light" },
-                               // A table language: macOS translations, English where it has none.
-                               { lang: "ja", theme: "light", tag: "ja-light" }]) {
-            steps.push(() => { App.prefs.language = variant.lang; App.prefs.theme = variant.theme; App.prefs.showDebugSettings = true })
-            for (const page of ["activity", "usage", "light", "connections", "general", "debug", "about"])
-                steps = steps.concat(settingsStep(page, "settings-" + page + "-" + variant.tag))
-            steps.push(() => { settings.hide(); panel.present() })
-            steps = steps.concat(grabStep(panel, "panel-card-" + variant.tag))
-            steps.push(() => { panel.hide(); systemMenu.present() })
-            steps = steps.concat(grabStep(systemMenu, "panel-system-menu-" + variant.tag))
-            steps.push(() => { systemMenu.hide(); floating.show(); floating.raise(); floating.requestActivate() })
-            steps = steps.concat(grabStep(floating, "floating-" + variant.tag))
-            steps.push(() => { App.prefs.floatingLayout = "horizontal" })
-            steps = steps.concat(grabStep(floating, "floating-horizontal-" + variant.tag))
-            steps.push(() => { App.prefs.floatingLayout = "vertical"; floating.hide() })
+        const steps = []
+        const variants = [
+            { lang: "zh-Hans", theme: "dark", tag: "zh-CN-dark" },
+            { lang: "en", theme: "dark", tag: "en-dark" },
+            { lang: "zh-Hans", theme: "light", tag: "zh-CN-light" },
+            { lang: "ja", theme: "light", tag: "ja-light" }
+        ]
+        function style(variant) {
+            App.prefs.language = variant.lang
+            App.prefs.theme = variant.theme
         }
-        // The update window: the permission prompt, a new version with Markdown notes, a download, ready.
-        for (const variant of [{ lang: "zh-Hans", theme: "dark", tag: "zh-CN-dark" }, { lang: "en", theme: "light", tag: "en-light" }]) {
-            steps.push(() => { App.prefs.language = variant.lang; App.prefs.theme = variant.theme; updateWindow.present(true) })
-            steps = steps.concat(grabStep(updateWindow, "update-permission-" + variant.tag))
-            for (const stage of ["available", "downloading", "ready"]) {
-                steps.push(() => { App.setDemoUpdate(stage); updateWindow.present(false) })
-                steps = steps.concat(grabStep(updateWindow, "update-" + stage + "-" + variant.tag))
+        function shot(win, name, prepare) {
+            steps.push(prepare, () => save(win, name))
+        }
+        steps.push(() => { App.prefs.showDebugSettings = true })
+        for (const variant of variants) {
+            for (const page of ["activity", "usage", "light", "connections", "general", "debug", "about"]) {
+                shot(settings, "settings-" + page + "-" + variant.tag, () => {
+                    style(variant)
+                    settings.open(page)
+                })
             }
-            steps.push(() => { updateWindow.hide(); App.setDemoUpdate("") })
         }
-        // Interaction states: lit red lamp, popover, all three lamps on a done-all-steady frame.
-        steps.push(() => { App.prefs.language = "zh-Hans"; App.prefs.theme = "dark"; App.setDemoSignal("permission"); floating.show(); floating.raise() })
+        steps.push(() => settings.hide())
+        for (const variant of variants) {
+            shot(panel, "panel-card-" + variant.tag, () => { style(variant); panel.present() })
+        }
+        steps.push(() => panel.hide())
+        for (const variant of variants) {
+            shot(systemMenu, "panel-system-menu-" + variant.tag, () => { style(variant); systemMenu.present() })
+        }
+        steps.push(() => systemMenu.hide())
+        for (const variant of [variants[0], { lang: "en", theme: "light", tag: "en-light" }]) {
+            shot(updateWindow, "update-permission-" + variant.tag, () => {
+                style(variant)
+                updateWindow.present(true)
+            })
+            for (const stage of ["available", "downloading", "ready"]) {
+                shot(updateWindow, "update-" + stage + "-" + variant.tag, () => {
+                    App.setDemoUpdate(stage)
+                    updateWindow.present(false)
+                })
+            }
+        }
+        steps.push(() => { updateWindow.hide(); App.setDemoUpdate("") })
+        for (const variant of variants) {
+            shot(floating, "floating-" + variant.tag, () => {
+                style(variant)
+                App.prefs.floatingLayout = "vertical"
+                floating.show()
+            })
+            shot(floating, "floating-horizontal-" + variant.tag, () => { App.prefs.floatingLayout = "horizontal" })
+        }
+        steps.push(() => {
+            style(variants[0])
+            App.prefs.floatingLayout = "vertical"
+            App.setDemoSignal("permission")
+        })
         for (let i = 0; i < 4; ++i) steps.push(() => save(floating, "floating-permission-" + App.tick))
-        steps.push(() => {})
-        steps.push(() => floating.popoverWindow.toggle())
-        steps = steps.concat(grabStep(floating.popoverWindow, "floating-popover-zh-CN-dark"))
-        steps.push(() => { floating.popoverWindow.hide(); App.setDemoSignal("working") })
+        shot(floating.popoverWindow, "floating-popover-zh-CN-dark", () => floating.popoverWindow.toggle())
         steps.push(() => Qt.quit())
         return steps
     }
+
+    function failCapture(name) {
+        pending = []
+        captureTimer.stop()
+        deadline.stop()
+        console.error("Unable to capture", name)
+        Qt.exit(1)
+    }
+
+    // grabToImage completes on a later frame. Never change page or language
+    // until the callback has written this exact frame.
+    function save(win, name) {
+        if (!App.captureExposed(win)) {
+            // A Windows launcher can suppress the first show. Re-expose the
+            // same page once, retaining the launcher's hidden presentation.
+            if (retrying) { failCapture(name); return }
+            retrying = true
+            win.hide()
+            win.show()
+            pending.unshift(() => save(win, name))
+            return
+        }
+        retrying = false
+        deadline.frame = name
+        deadline.start()
+        const ok = win.contentItem.grabToImage(result => {
+            if (!deadline.running) return
+            deadline.stop()
+            if (!result.saveToFile(App.captureDir + "/" + name + ".png")) {
+                failCapture(name)
+                return
+            }
+            captureTimer.restart()
+        })
+        if (!ok) failCapture(name)
+    }
+
     property var pending: []
+    property bool retrying: false
+    property Timer deadline: Timer {
+        property string frame
+        interval: 10000
+        onTriggered: root.failCapture(frame)
+    }
     property Timer captureTimer: Timer {
         interval: 700
-        repeat: true
         onTriggered: {
-            if (root.pending.length === 0) root.pending = root.captureSteps()
             const step = root.pending.shift()
             step()
+            if (!root.deadline.running && root.pending.length) restart()
         }
     }
 }

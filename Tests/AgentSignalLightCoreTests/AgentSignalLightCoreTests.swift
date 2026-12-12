@@ -5303,6 +5303,13 @@ final class AgentSignalLightCoreTests: XCTestCase {
         XCTAssertTrue(activeAuth.contains("active-refreshed-access"))
         XCTAssertTrue(activeAuth.contains("active-refreshed-refresh"))
 
+        let recoveryDirectory = root.appendingPathComponent("PendingCodexCredentialRefreshes")
+        let recoveryFile = try XCTUnwrap(FileManager.default.contentsOfDirectory(
+            at: recoveryDirectory, includingPropertiesForKeys: nil).first)
+        let encrypted = try Data(contentsOf: recoveryFile)
+        XCTAssertNil(encrypted.range(of: Data("active-refreshed-access".utf8)))
+        XCTAssertNil(encrypted.range(of: Data("active-refreshed-refresh".utf8)))
+
         // Simulate an app restart by discarding the in-memory rescue copy.
         CodexActiveAuthFileCoordinator.clearRefreshedAuthData(
             replacingAuthFingerprint: account.authFingerprint
@@ -9039,7 +9046,9 @@ final class AgentSignalLightCoreTests: XCTestCase {
     func testCursorlessReplayCannotOverwriteNewerCursorSnapshot() throws {
         let fixture = try makeTemporaryStore()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
-        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 60 * 60)
+        // Use the previous whole minute so both fractional timestamps stay on
+        // the same local day and are in the past for the real-clock state store.
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 60) * 60 - 60)
         let oldExactAt = now.addingTimeInterval(10.789)
         let newerExactAt = now.addingTimeInterval(5.123)
         let sessionID = "cursorless-watcher-race-session"
@@ -17155,7 +17164,7 @@ private final class CountingCodexAccountManager: CodexAccountManaging, @unchecke
     }
 }
 
-private final class CodexRateLimitFetcherURLProtocol: URLProtocol, @unchecked Sendable {
+final class CodexRateLimitFetcherURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
 
     override class func canInit(with request: URLRequest) -> Bool {
@@ -17185,7 +17194,7 @@ private final class CodexRateLimitFetcherURLProtocol: URLProtocol, @unchecked Se
     override func stopLoading() {}
 }
 
-private final class URLRequestRecorder: @unchecked Sendable {
+final class URLRequestRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var recordedRequests: [URLRequest] = []
 

@@ -171,10 +171,10 @@ fi
 
 if [[ "$REMOVE_HOOKS" -eq 1 ]]; then
   HOOK_INSTALLER=""
-  if [[ -x "$INSTALLED_APP/Contents/Resources/script/install_hooks.py" ]]; then
-    HOOK_INSTALLER="$INSTALLED_APP/Contents/Resources/script/install_hooks.py"
-  elif [[ -x "$ROOT_DIR/script/install_hooks.py" ]]; then
+  if [[ -x "$ROOT_DIR/script/install_hooks.py" ]]; then
     HOOK_INSTALLER="$ROOT_DIR/script/install_hooks.py"
+  elif [[ -x "$INSTALLED_APP/Contents/Resources/script/install_hooks.py" ]]; then
+    HOOK_INSTALLER="$INSTALLED_APP/Contents/Resources/script/install_hooks.py"
   fi
 
   if [[ -n "$HOOK_INSTALLER" ]]; then
@@ -183,6 +183,7 @@ if [[ "$REMOVE_HOOKS" -eq 1 ]]; then
       --codex-scope both
       --project-root "$HOOK_PROJECT_ROOT"
       --remove
+      --include-recorded
       --install
     )
     if [[ -n "$HOOK_HOME" ]]; then

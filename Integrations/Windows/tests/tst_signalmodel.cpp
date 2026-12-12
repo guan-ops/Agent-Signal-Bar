@@ -1,6 +1,7 @@
 // Replays tests/golden/lamp_golden.jsonl (generated from the Swift AgentSignalLightCore)
 // against the C++ port, so the Windows lamp blinks exactly like the macOS one.
 #include "../src/SignalModel.h"
+#include "../src/TrayIconRenderer.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -34,6 +35,35 @@ EffectCustomization parseCustomization(const QString &key) {
 class SignalModelTest : public QObject {
     Q_OBJECT
 private slots:
+    void inactiveDiscsContrastWithClassicHousingInBothThemes() {
+        TrayIconSpec spec;
+        for (bool vertical : {false, true}) {
+            spec.layout = vertical ? "vertical" : "horizontal";
+            for (const QString &state : {QStringLiteral("idle"), QStringLiteral("paused"), QStringLiteral("stale")}) {
+                spec.signal = state;
+                for (int size : {16, 24, 32, 64}) {
+                    spec.lightTaskbar = false;
+                    const auto dark = TrayIconRenderer::render(spec, size);
+                    spec.lightTaskbar = true;
+                    const auto light = TrayIconRenderer::render(spec, size);
+                    QCOMPARE(light, dark);
+                    // The first (red) lamp is off in all three states.
+                    const int center = size / 2;
+                    const int red = qRound(size * (vertical ? 0.17 : 0.19));
+                    const auto disc = light.pixelColor(vertical ? center : red, vertical ? red : center);
+                    QVERIFY(disc.red() >= 40);
+                    QCOMPARE(disc.red(), disc.green());
+                    QCOMPARE(disc.green(), disc.blue());
+                }
+            }
+        }
+        spec.style = "singleLamp";
+        spec.lightTaskbar = false;
+        const auto dark = TrayIconRenderer::render(spec, 32);
+        spec.lightTaskbar = true;
+        QVERIFY(TrayIconRenderer::render(spec, 32) != dark);
+    }
+
     void normalizesAliases() {
         QCOMPARE(normalizedSignal(" Tool-Use ").value(), QString("working"));
         QCOMPARE(normalizedSignal("PermissionRequest").value(), QString("permission_request"));

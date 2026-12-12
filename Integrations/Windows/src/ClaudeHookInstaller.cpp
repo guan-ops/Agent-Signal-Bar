@@ -74,13 +74,30 @@ bool samePath(const QString &a, const QString &b) {
 }
 
 // With `args` (exec form) the whole command is the program path; otherwise its first word.
-bool owns(const QJsonObject &item) {
+bool owns(const QJsonObject &item, const QString &exe, ClaudeHookInstaller::Target target) {
+    if (item.value("type").toString() != "command") return false;
     const QString command = item.value("command").toString();
+    // Repair the unquoted commands produced when an older install had no 8.3 alias.
+    if (target == ClaudeHookInstaller::Target::Codex && !item.contains("args")) {
+        const QString program = ClaudeHookInstaller::commandPath(exe);
+        if (program.contains(' ') && command.startsWith(program + " codex-hook ")
+            && codex::installedEvents().contains(command.mid(program.size() + QStringLiteral(" codex-hook ").size()))) return true;
+    }
     const QString token = item.contains("args") ? command.trimmed() : firstWord(command);
     const QString name = QDir::fromNativeSeparators(token).section('/', -1).toLower();
-    if (name == "agent-signal.exe" || name == "agent-signal") return true;
-    const QString lower = token.toLower();
-    return lower.contains("agent-signal") || lower.contains("agentsignal") || lower.contains("agent signal");
+    if (name != "agent-signal.exe" && name != "agent-signal") return false;
+    QStringList args;
+    if (item.contains("args")) {
+        if (!item.value("args").isArray()) return false;
+        args = item.value("args").toVariant().toStringList();
+    } else {
+        const auto words = shellWords(command);
+        if (!words) return false;
+        args = words->mid(1);
+    }
+    if (target == ClaudeHookInstaller::Target::Codex)
+        return args.size() == 2 && args.first() == "codex-hook";
+    return args == QStringList{"claude-hook"} || (args.isEmpty() && samePath(token, exe));
 }
 
 // The program word names this exe: first the exact string this installer writes (an 8.3 short
@@ -231,8 +248,7 @@ HookReport ClaudeHookInstaller::run(bool write, bool remove) const {
             QJsonArray kept;
             for (const QJsonValue &itemValue : items) {
                 const QJsonObject item = itemValue.toObject();
-                const QString command = item.value("command").toString();
-                if (!itemValue.isObject() || !item.value("command").isString() || !owns(item)) {
+                if (!itemValue.isObject() || !item.value("command").isString() || !owns(item, m_exe, m_target)) {
                     kept.append(itemValue);
                     continue;
                 }
@@ -261,9 +277,11 @@ HookReport ClaudeHookInstaller::run(bool write, bool remove) const {
         if (remove) continue;
         QJsonArray blocks = hooks.value(event).toArray();
         const int timeout = event == "PermissionRequest" ? 10 : 5;
+        const QString program = commandPath(m_exe);
+        const QString shellProgram = program.contains(' ') ? '"' + program + '"' : program;
         const QJsonObject entry = codexTarget
-            ? QJsonObject{{"type", "command"}, {"command", commandPath(m_exe) + " codex-hook " + event}, {"timeout", timeout}}
-            : QJsonObject{{"type", "command"}, {"command", commandPath(m_exe)}, {"args", QJsonArray{"claude-hook"}},
+            ? QJsonObject{{"type", "command"}, {"command", shellProgram + " codex-hook " + event}, {"timeout", timeout}}
+            : QJsonObject{{"type", "command"}, {"command", program}, {"args", QJsonArray{"claude-hook"}},
                           {"timeout", timeout}};
         blocks.append(QJsonObject{{"matcher", codexTarget ? "*" : ""}, {"hooks", QJsonArray{entry}}});
         hooks.insert(event, blocks);

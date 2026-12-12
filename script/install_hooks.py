@@ -82,6 +82,7 @@ class TargetSpec:
     events: list[str]
     pass_event_argument: bool
     matcher: str
+    previous_wrapper: Path | None = None
 
 
 @dataclass
@@ -127,6 +128,18 @@ class ConcurrentConfigChangeError(RuntimeError):
     """Raised when a config changes after it was read for a transaction."""
 
 
+def parse_hook_home(value: str) -> Path:
+    if not value.strip() or ".." in Path(value).parts:
+        raise ValueError("Expected a home directory without '..'")
+    # Resolve system aliases such as /tmp in the parent, but never let a
+    # redirected home select a different tree outside that parent.
+    parent = os.path.realpath(os.path.dirname(os.path.abspath(value)))
+    home = os.path.realpath(value)
+    if home == os.sep or not home.startswith(os.path.join(parent, "")):
+        raise ValueError("Expected a hook home inside the selected parent directory")
+    return Path(home)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Merge Agent Signal Bar hook commands into Codex and Claude Code JSON configs."
@@ -161,8 +174,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--home",
-        type=Path,
-        default=current_user_home(),
+        default=None,
+        metavar="DIR",
         help="Home directory to use for config paths. Defaults to the current OS account home.",
     )
     parser.add_argument(
@@ -185,7 +198,12 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Do not print local runtime diagnostics after hook config checks.",
     )
-    return parser.parse_args()
+    parser.add_argument("--include-recorded", action="store_true",
+                        help="Also remove hooks from custom directories recorded by the app.")
+    args = parser.parse_args()
+    if args.include_recorded and not args.remove:
+        parser.error("--include-recorded requires --remove")
+    return args
 
 
 def specs_for(home: Path, *, codex_scope: str, project_root: Path) -> dict[str, TargetSpec]:
@@ -358,34 +376,31 @@ def command_points_to_agent_signal_wrapper(command: str, spec: TargetSpec) -> bo
     try:
         parts = shlex.split(command)
     except ValueError:
-        parts = command.split()
-
-    if not parts:
         return False
-
-    executable = Path(parts[0]).expanduser()
+    if not parts or not Path(parts[0]).is_absolute():
+        return False
+    if len(parts) != 1 and not (spec.pass_event_argument and len(parts) == 2 and parts[1] in spec.events):
+        return False
+    executable = Path(parts[0])
     if executable.name != spec.wrapper.name:
         return False
-
-    if executable.resolve(strict=False) == spec.wrapper.resolve(strict=False):
+    if executable == spec.previous_wrapper or executable.resolve(strict=False) == spec.wrapper.resolve(strict=False):
         return True
-
-    normalized_path = str(executable).lower()
-    if any(
-        marker in normalized_path
-        for marker in [
-            "agent-signal",
-            "agentsignal",
-            "agent signal",
-            "ai agent状态栏红绿灯",
-        ]
-    ):
+    if executable.parent.name != "scripts":
+        return False
+    root = executable.parent.parent
+    if root.name in {"Agent Signal Bar", "AgentSignalBar", "AgentSignalLight", "AgentSignalBar-状态栏红绿灯",
+                     "AI Agent状态栏红绿灯"}:
         return True
+    return root.name == "Resources" and root.parent.name == "Contents" and root.parent.parent.name in {
+        "AgentSignalLight.app", "Agent Signal Bar.app", "AgentSignalBar.app"
+    }
 
-    # Older bundled installers used a plain ".../scripts/<wrapper>" path before
-    # the app resource location was stable. Only accept that exact legacy shape
-    # after the executable basename has already matched above.
-    return executable.parent.name == "scripts"
+
+def owned_hook(item: Any, spec: TargetSpec) -> bool:
+    return (isinstance(item, dict) and item.get("type") == "command" and "args" not in item
+            and isinstance(item.get("command"), str)
+            and command_points_to_agent_signal_wrapper(item["command"], spec))
 
 
 def remove_stale_agent_signal_commands(
@@ -410,11 +425,7 @@ def remove_stale_agent_signal_commands(
         filtered_hooks: list[Any] = []
         for item in hooks:
             command = item.get("command") if isinstance(item, dict) else None
-            if (
-                isinstance(command, str)
-                and command != current_command
-                and command_points_to_agent_signal_wrapper(command, spec)
-            ):
+            if owned_hook(item, spec) and command != current_command:
                 migrated = True
                 continue
             filtered_hooks.append(item)
@@ -521,8 +532,7 @@ def remove_hooks(spec: TargetSpec) -> MergeResult:
 
             filtered_hooks: list[Any] = []
             for item in block_hooks:
-                command = item.get("command") if isinstance(item, dict) else None
-                if isinstance(command, str) and command_points_to_agent_signal_wrapper(command, spec):
+                if owned_hook(item, spec):
                     removed_from_event = True
                     continue
                 filtered_hooks.append(item)
@@ -1034,6 +1044,38 @@ def print_claude_runtime_diagnostics(home: Path) -> None:
         print("  note: Desktop app presence alone is not a Claude Code hook event; thinking/working states require Claude Code/local-agent hook events.")
 
 
+def recorded_specs(locations: dict[str, Any], *, legacy_home: Path | None) -> dict[str, TargetSpec]:
+    paths = dict(locations)
+    # The uninstalling shell's environment is not an installation record.
+    # Older builds tracked the selected directory only in macOS preferences.
+    if legacy_home is not None:
+        selected = subprocess.run(["/usr/bin/defaults", "read", "com.agentsignallight.AgentSignalLight",
+                                   "codexActivityDataDirectory"], capture_output=True, text=True, check=False)
+        if selected.returncode == 0 and selected.stdout.strip():
+            directory = Path(selected.stdout.strip())
+            if directory.parts and directory.parts[0] == "~":
+                directory = legacy_home.joinpath(*directory.parts[1:])
+            if directory.is_absolute() and ".." not in directory.parts:
+                paths.setdefault(str(directory / "hooks.json"), "")
+    specs = {}
+    for index, raw in enumerate(paths):
+        path = Path(raw)
+        if not path.is_absolute() or ".." in path.parts or path.name not in {"hooks.json", "settings.json"}:
+            raise ValueError("Invalid recorded hook configuration path")
+        codex = path.name == "hooks.json"
+        wrapper = CODEX_WRAPPER if codex else CLAUDE_WRAPPER
+        if not isinstance(paths[raw], str):
+            raise ValueError("Invalid recorded hook wrapper")
+        previous = Path(paths[raw]) if paths[raw] else None
+        if previous and (not previous.is_absolute() or previous.name != wrapper.name or ".." in previous.parts):
+            raise ValueError("Invalid recorded hook wrapper")
+        key = ("codex-" if codex else "claude-") + str(index)
+        specs[key] = TargetSpec("Codex User" if codex else "Claude Code", path,
+                                wrapper, CODEX_EVENTS if codex else CLAUDE_EVENTS,
+                                codex, "*" if codex else "", previous)
+    return specs
+
+
 def main() -> int:
     args = parse_args()
     if args.rollback is not None:
@@ -1045,17 +1087,35 @@ def main() -> int:
         print(f"[rollback] restored {target} from {args.rollback.expanduser()}")
         return 0
 
+    try:
+        home = parse_hook_home(args.home) if args.home is not None else current_user_home()
+    except (OSError, ValueError) as error:
+        print(f"install_hooks.py: --home: {error}", file=sys.stderr)
+        return 2
     target_specs = specs_for(
-        args.home,
+        home,
         codex_scope=args.codex_scope,
         project_root=args.project_root.expanduser().resolve(),
     )
+    if args.include_recorded:
+        try:
+            record_path = home / "Library/Application Support/AgentSignalLight/hook-locations.json"
+            locations, record_snapshot = load_json(record_path)
+            custom = recorded_specs(locations, legacy_home=home if args.home is None else None)
+        except (OSError, ValueError) as error:
+            print(f"install_hooks.py: {error}", file=sys.stderr)
+            return 1
+        for key, spec in custom.items():
+            existing = next((name for name, other in target_specs.items()
+                             if other.path.resolve() == spec.path.resolve()), None)
+            if existing is None or spec.previous_wrapper is not None:
+                target_specs[existing or key] = spec
     if args.target == "all":
         selected = list(target_specs.keys())
     elif args.target == "codex":
         selected = [key for key in target_specs if key.startswith("codex-")]
     else:
-        selected = [args.target]
+        selected = [key for key in target_specs if key.startswith("claude")]
     should_install = bool(args.install)
 
     applied: list[AppliedWrite] = []
@@ -1070,6 +1130,11 @@ def main() -> int:
                     raise RuntimeError(f"missing applied write for changed target: {result.spec.path}")
                 applied.append(applied_write)
             rendered_results.append((result, backup))
+        if args.include_recorded and should_install and locations:
+            cleaned = {target_specs[key].path.resolve() for key in selected}
+            remaining = {k: v for k, v in locations.items() if Path(k).resolve() not in cleaned}
+            if remaining != locations:
+                atomic_write_json(record_path, remaining, expected=record_snapshot)
     except BaseException as error:
         rollback_errors: list[str] = []
         for applied_write in reversed(applied):
@@ -1107,7 +1172,7 @@ def main() -> int:
         print_result(result, installed=should_install, backup=backup)
 
     if not args.skip_runtime_diagnostics and not args.remove and ("claude" in selected):
-        print_claude_runtime_diagnostics(args.home)
+        print_claude_runtime_diagnostics(home)
 
     if not should_install:
         action = "--remove --install" if args.remove else "--install"

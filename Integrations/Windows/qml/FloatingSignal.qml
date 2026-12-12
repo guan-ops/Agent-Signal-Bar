@@ -435,7 +435,7 @@ Window {
         function present() {
             place()
             show()
-            requestActivate()
+            if (!(panel.flags & Qt.WindowDoesNotAcceptFocus)) requestActivate()
         }
         function toggle() { win.togglePanel("info", win.infoCorner) }
 

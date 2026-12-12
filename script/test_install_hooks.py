@@ -40,6 +40,80 @@ class ClaudeWorktreeHookTests(unittest.TestCase):
         data["fixturePreference"] = {"keep": True}
         return data
 
+    def test_uninstaller_removes_only_recorded_hooks_and_preserves_foreign_commands(self):
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+            root = Path(folder)
+            config = root / "alt" / "hooks.json"
+            config.parent.mkdir()
+            moved = root / "old location/scripts/claude-code-signal-hook"
+            command = f"'{moved}'"
+            foreign = ["/other/scripts/codex-signal-hook Stop", "/other/scripts/codex-signal-hook --custom",
+                       f"'{install_hooks.CODEX_WRAPPER}' Stop && echo keep"]
+            config.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+                {"type": "command", "command": cli} for cli in foreign + [f"'{install_hooks.CODEX_WRAPPER}' Stop"]
+            ]}]}}))
+            claude = root / "other" / "settings.json"
+            claude.parent.mkdir()
+            claude.write_text(json.dumps({"hooks": {"Stop": [install_hooks.hook_block(command, "Stop", "")]}}))
+            record = root / "Library/Application Support/AgentSignalLight/hook-locations.json"
+            record.parent.mkdir(parents=True)
+            record.write_text(json.dumps({str(config): str(install_hooks.CODEX_WRAPPER),
+                                          str(claude): str(moved)}))
+            for _ in range(2):
+                subprocess.run([sys.executable, "-B", str(SCRIPT_PATH), "--home", folder, "--include-recorded",
+                                "--install", "--remove"], capture_output=True, check=True)
+                kept = json.loads(config.read_text())["hooks"]["Stop"][0]["hooks"]
+                self.assertEqual([item["command"] for item in kept], foreign)
+                self.assertEqual(json.loads(claude.read_text())["hooks"], {})
+                self.assertEqual(json.loads(record.read_text()), {})
+
+    def test_uninstall_ignores_unrecorded_shell_paths_and_uses_saved_selection(self):
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+            root = Path(folder)
+            home, unrelated = root / "account", root / "unrelated"
+            selected = home / "saved" / "hooks.json"
+            selected.parent.mkdir(parents=True)
+            unrelated.mkdir()
+            for target, wrapper in [(selected, install_hooks.CODEX_WRAPPER),
+                                    (unrelated / "hooks.json", install_hooks.CODEX_WRAPPER),
+                                    (unrelated / "settings.json", install_hooks.CLAUDE_WRAPPER)]:
+                command = f"'{wrapper}'" + (" Stop" if target.name == "hooks.json" else "")
+                target.write_text(json.dumps({"hooks": {"Stop": [install_hooks.hook_block(command, "Stop", "")]}}))
+            before = {file: file.read_bytes() for file in unrelated.iterdir()}
+            env = {name: str(unrelated) for name in ("HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR")}
+            preference = subprocess.CompletedProcess([], 0, stdout="~/saved\n")
+            with mock.patch.dict(os.environ, env), mock.patch.object(install_hooks, "current_user_home", return_value=home), \
+                    mock.patch.object(subprocess, "run", return_value=preference), redirect_stdout(io.StringIO()), \
+                    mock.patch.object(sys, "argv", ["install_hooks.py", "--include-recorded", "--remove", "--install"]):
+                self.assertEqual(install_hooks.main(), 0)
+            self.assertEqual(json.loads(selected.read_text())["hooks"], {})
+            self.assertEqual({file: file.read_bytes() for file in unrelated.iterdir()}, before)
+
+    def test_uninstall_ignores_relative_or_traversing_legacy_selections(self):
+        for value in ("relative", "~/../other", "/tmp/../other"):
+            preference = subprocess.CompletedProcess([], 0, stdout=value)
+            with self.subTest(value=value), mock.patch.object(subprocess, "run", return_value=preference):
+                self.assertEqual(install_hooks.recorded_specs({}, legacy_home=Path("/fixture")), {})
+
+    def test_explicit_home_rejects_empty_traversal_and_root_before_reading_configs(self):
+        for value in ("", "  ", "/", "/tmp/../other", "../relative"):
+            argv = ["install_hooks.py", "--home", value, "--remove", "--include-recorded", "--install"]
+            with self.subTest(value=value), mock.patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()), \
+                    mock.patch.object(install_hooks, "load_json") as load:
+                self.assertEqual(install_hooks.main(), 2)
+            load.assert_not_called()
+
+    def test_explicit_home_rejects_redirect_to_sibling_with_shared_prefix(self):
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+            root = Path(folder)
+            parent, other = root / "users", root / "users-other"
+            parent.mkdir()
+            other.mkdir()
+            (parent / "home").symlink_to(other, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                install_hooks.parse_hook_home(str(parent / "home"))
+            self.assertEqual(install_hooks.parse_hook_home(str(parent / "new")), parent / "new")
+
     def test_new_install_keeps_worktree_management_with_claude(self) -> None:
         with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
             spec = self.claude_spec(Path(directory))
@@ -85,7 +159,7 @@ class ClaudeWorktreeHookTests(unittest.TestCase):
                 before["hooks"][event][0]["hooks"].append(external)
                 before["hooks"][event][0]["fixtureMetadata"] = "preserve"
                 before["hooks"][event].append(install_hooks.hook_block(
-                    "'/old/app/Contents/Resources/scripts/claude-code-signal-hook'", event, "",
+                    "'/old/AgentSignalLight.app/Contents/Resources/scripts/claude-code-signal-hook'", event, "",
                 ))
                 expected["hooks"][event] = [{
                     "hooks": [external], "matcher": "", "fixtureMetadata": "preserve",

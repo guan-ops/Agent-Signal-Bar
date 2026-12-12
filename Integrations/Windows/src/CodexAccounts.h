@@ -37,6 +37,7 @@ struct Credentials {
 
 // CODEX_HOME (trimmed, "~" expanded) else <home>/.codex, plus /auth.json.
 QString authFilePath(const QString &home, const QString &codexHomeEnv);
+QByteArray readAuthData(const QString &path);
 QString fingerprint(const QByteArray &data); // SHA-256 hex of the raw bytes
 std::optional<Identity> parseIdentity(const QByteArray &authJson);
 // nullopt when there is neither an API key nor an access token.
@@ -85,6 +86,7 @@ public:
     void persistRefreshed(const QString &oldFingerprint, const QByteArray &data);
 
 private:
+    bool loadChecked(QList<Account> &accounts, QString *error) const;
     QList<Account> load() const;
     bool save(const QList<Account> &accounts) const;
     QString secretPath(const QString &id) const;

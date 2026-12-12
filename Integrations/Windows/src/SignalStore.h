@@ -55,7 +55,7 @@ public:
 
     // SignalStateStore.applySessionSignal. `signal` must be a canonical raw value.
     SignalSnapshot applySessionSignal(const QString &signal, const QString &sessionID, const QString &agent,
-                                      const QString &lastEvent, qint64 eventDate, qint64 now);
+                                      const QString &lastEvent, qint64 eventDate, qint64 now, bool isolateSource = false);
     // SignalStateStore.readSnapshot: prunes expired sessions first.
     SignalSnapshot readSnapshot(qint64 now);
     // SignalStateStore.setManualSignal (`agent-signal set <signal>`): idle clears every session,
