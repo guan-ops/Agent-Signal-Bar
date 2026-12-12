@@ -1,5 +1,6 @@
 #include "UsageScanner.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -352,16 +353,42 @@ std::optional<qint64> msFromTimestamp(const QString &timestamp) {
 
 // --- Codex -----------------------------------------------------------------------------------
 
+// Restores and sync tools may preserve the modification time and length.
+// Bound the I/O on large logs. An explicit refresh also discards all memoized rows.
+static QByteArray fileRevision(const QFileInfo &info) {
+    QFile file(info.absoluteFilePath());
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(QByteArray::number(info.lastModified().toMSecsSinceEpoch()));
+    hash.addData(QByteArray::number(info.metadataChangeTime().toMSecsSinceEpoch()));
+    constexpr qint64 part = 4096;
+    const qint64 size = info.size();
+    const auto sample = [&](qint64 offset, qint64 length) {
+        if (!file.seek(offset)) return false;
+        const QByteArray bytes = file.read(length);
+        if (bytes.size() != length) return false;
+        hash.addData(bytes);
+        return true;
+    };
+    if (size <= 3 * part) {
+        if (!sample(0, size)) return {};
+    } else if (!sample(0, part) || !sample((size - part) / 2, part) || !sample(size - part, part)) {
+        return {};
+    }
+    return hash.result();
+}
+
 struct CodexScanner::Memo {
     struct FileEntry {
         qint64 size = -1;
-        qint64 mtime = 0;
+        QByteArray revision;
         QString rangeKey;
         FileResult result;
+        QString parentRevision;
     };
     struct MetaEntry {
         qint64 size = -1;
-        qint64 mtime = 0;
+        QByteArray revision;
         CodexMeta meta;
     };
     QHash<QString, FileEntry> files;
@@ -370,12 +397,12 @@ struct CodexScanner::Memo {
     CodexMeta metaFor(const QFileInfo &info) {
         const QString path = info.absoluteFilePath();
         MetaEntry &entry = meta[path];
-        const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
-        if (entry.size != info.size() || entry.mtime != mtime) {
+        const QByteArray revision = fileRevision(info);
+        if (entry.size != info.size() || revision.isEmpty() || entry.revision != revision) {
             bool ok = true;
             CodexMeta read = readCodexMeta(path, &ok);
             if (ok) {
-                entry = {info.size(), mtime, std::move(read)};
+                entry = {info.size(), revision, std::move(read)};
             } else {
                 // A failed read is not cached: the last good metadata (else what was read) stands
                 // in, and size -1 makes the next scan read the file again.
@@ -554,6 +581,8 @@ CodexScanner::FileResult CodexScanner::parseFile(const QString &path, const DayR
     return result;
 }
 
+void CodexScanner::clearMemo() { m_memo = std::make_shared<Memo>(); }
+
 Report CodexScanner::scan(qint64 nowMs, int days, const ModelsDevCatalog *catalog) {
     const DayRange range = DayRange::lastDays(nowMs, days);
     const QString rangeKey = range.scanSinceKey + '|' + range.scanUntilKey;
@@ -584,6 +613,13 @@ Report CodexScanner::scan(qint64 nowMs, int days, const ModelsDevCatalog *catalo
             return fileBySession.value(id);
         }
         return QString();
+    };
+    const auto parentRevision = [&](const QString &id) -> QString {
+        if (id.isEmpty()) return {};
+        const QString path = fileForSession(id);
+        if (path.isEmpty()) return {};
+        const QFileInfo parent(path);
+        return path + '/' + QString::number(parent.size()) + '/' + QString::fromLatin1(fileRevision(parent).toHex());
     };
     // CodexInheritedTotalsResolver.inheritedTotals(for:atOrBefore:)
     const Resolver resolver = [&](const QString &parent, const QString &forkedAt) -> ForkBaseline {
@@ -620,20 +656,17 @@ Report CodexScanner::scan(qint64 nowMs, int days, const ModelsDevCatalog *catalo
         const QString path = info.absoluteFilePath();
         live.insert(path);
         Memo::FileEntry &entry = memo.files[path];
-        const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
-        const bool changed = entry.size != info.size() || entry.mtime != mtime || entry.rangeKey != rangeKey;
-        // A fork parsed while its parent log was missing (not synced or restored yet) left out
-        // what it could not place; parse it again once that parent can be found.
-        const bool parentArrived = !changed && !entry.result.missingForkParent.isEmpty()
-            && !fileForSession(entry.result.missingForkParent).isEmpty();
-        if (changed || parentArrived) {
+        const QByteArray revision = fileRevision(info);
+        const bool changed = entry.size != info.size() || revision.isEmpty() || entry.revision != revision || entry.rangeKey != rangeKey;
+        if (changed || entry.parentRevision != parentRevision(entry.result.forkedFromId)) {
             bool ok = true;
             FileResult result = parseFile(path, range, resolver, &ok);
-            if (ok) entry = {info.size(), mtime, rangeKey, std::move(result)};
+            const QString parent = parentRevision(result.forkedFromId);
+            if (ok) entry = {info.size(), revision, rangeKey, std::move(result), parent};
             // A read failure is not cached: the last good parse of this range stands in (else what
             // was read), and size -1 makes the next scan read the file again.
             else if (entry.rangeKey == rangeKey) entry.size = -1;
-            else entry = {-1, mtime, rangeKey, std::move(result)};
+            else entry = {-1, revision, rangeKey, std::move(result), parent};
         }
         parsed.append({info, entry.result});
     }
@@ -806,7 +839,7 @@ ClaudeTotals claudeTotals(const QList<SourcedRow> &rows, const DayRange &range, 
 struct ClaudeScanner::Memo {
     struct FileEntry {
         qint64 size = -1;
-        qint64 mtime = 0;
+        QByteArray revision;
         QString rangeKey;
         QList<Row> rows;
     };
@@ -904,6 +937,8 @@ QStringList ClaudeScanner::defaultRoots(const QString &home, const QString &conf
     return roots;
 }
 
+void ClaudeScanner::clearMemo() { m_memo = std::make_shared<Memo>(); }
+
 Report ClaudeScanner::scan(qint64 nowMs, int days, const ModelsDevCatalog *catalog) {
     const DayRange range = DayRange::lastDays(nowMs, days);
     const QString rangeKey = range.scanSinceKey + '|' + range.scanUntilKey;
@@ -916,14 +951,14 @@ Report ClaudeScanner::scan(qint64 nowMs, int days, const ModelsDevCatalog *catal
         const QString path = info.absoluteFilePath();
         live.insert(path);
         Memo::FileEntry &entry = memo.files[path];
-        const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
-        if (entry.size != info.size() || entry.mtime != mtime || entry.rangeKey != rangeKey) {
+        const QByteArray revision = fileRevision(info);
+        if (entry.size != info.size() || revision.isEmpty() || entry.revision != revision || entry.rangeKey != rangeKey) {
             bool ok = true;
             QList<Row> parsedRows = parseFile(path, range, catalog, &ok);
-            if (ok) entry = {info.size(), mtime, rangeKey, std::move(parsedRows)};
+            if (ok) entry = {info.size(), revision, rangeKey, std::move(parsedRows)};
             // As for Codex: keep the last good rows (else what was read) and read the file again next scan.
             else if (entry.rangeKey == rangeKey) entry.size = -1;
-            else entry = {-1, mtime, rangeKey, std::move(parsedRows)};
+            else entry = {-1, revision, rangeKey, std::move(parsedRows)};
         }
         for (const Row &row : std::as_const(entry.rows)) {
             const SourcedRow candidate{path, row};

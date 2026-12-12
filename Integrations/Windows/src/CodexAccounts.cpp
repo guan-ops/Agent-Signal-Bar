@@ -13,6 +13,7 @@
 #include <QMutexLocker>
 #include <QRecursiveMutex>
 #include <QSaveFile>
+#include <QSet>
 #include <QTimeZone>
 #include <QUuid>
 
@@ -66,6 +67,8 @@ QString authFilePath(const QString &home, const QString &codexHomeEnv) {
     else if (root.startsWith("~/") || root.startsWith("~\\")) root = home + '/' + root.mid(2);
     return QDir::cleanPath(root + "/auth.json");
 }
+
+QByteArray readAuthData(const QString &path) { return readAll(path); }
 
 QString fingerprint(const QByteArray &data) {
     return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
@@ -162,12 +165,31 @@ QString AccountStore::secretPath(const QString &id) const { return m_dir + "/cod
 
 QList<Account> AccountStore::load() const {
     QList<Account> accounts;
-    const QJsonArray list = parseObject(readAll(m_dir + "/codex-accounts.json")).value("accounts").toArray();
+    if (!loadChecked(accounts, nullptr)) return {};
+    return accounts;
+}
+
+bool AccountStore::loadChecked(QList<Account> &accounts, QString *error) const {
+    const QString path = m_dir + "/codex-accounts.json";
+    QFile file(path);
+    const auto fail = [error] {
+        if (error) *error = QStringLiteral("Cannot read the saved account list. The original file was preserved.");
+        return false;
+    };
+    if (!file.exists() && !QFileInfo(path).isSymLink()) return true;
+    if (!file.open(QIODevice::ReadOnly)) return fail();
+    const QJsonObject document = parseObject(file.readAll());
+    if (file.error() != QFileDevice::NoError || document.value("version").toInt() != 1
+        || !document.value("accounts").isArray()) return fail();
+    const QJsonArray list = document.value("accounts").toArray();
+    QSet<QUuid> ids;
     for (const QJsonValue &value : list) {
         const QJsonObject o = value.toObject();
         Account a;
         a.id = o.value("id").toString();
-        if (a.id.isEmpty()) continue;
+        const QUuid id(a.id);
+        if (id.isNull() || ids.contains(id) || o.value("authFingerprint").toString().isEmpty()) return fail();
+        ids.insert(id);
         a.label = o.value("label").toString();
         a.email = o.value("email").toString();
         a.accountId = o.value("accountID").toString();
@@ -178,7 +200,7 @@ QList<Account> AccountStore::load() const {
         a.updatedAtMs = qint64(o.value("updatedAt").toDouble());
         accounts.append(a);
     }
-    return accounts;
+    return true;
 }
 
 bool AccountStore::save(const QList<Account> &accounts) const {
@@ -226,7 +248,7 @@ std::optional<Account> AccountStore::active() const {
 
 bool AccountStore::currentNeedsSaving() const {
     const QByteArray data = readAll(m_authPath);
-    if (data.isEmpty() || !parseIdentity(data)) return false;
+    if (!parseCredentials(data)) return false;
     const auto account = active();
     return !account || account->fingerprint != fingerprint(data);
 }
@@ -236,11 +258,12 @@ std::optional<QByteArray> AccountStore::secret(const QString &id) const { return
 std::optional<QString> AccountStore::store(const QByteArray &data, QString *error) {
     const QMutexLocker locker(&accountsLock());
     const auto identity = parseIdentity(data);
-    if (!identity) {
-        if (error) *error = QStringLiteral("auth.json is not valid JSON");
+    if (!identity || !parseCredentials(data)) {
+        if (error) *error = QStringLiteral("auth.json has no usable Codex login");
         return std::nullopt;
     }
-    QList<Account> accounts = load();
+    QList<Account> accounts;
+    if (!loadChecked(accounts, error)) return std::nullopt;
     const QString fp = fingerprint(data);
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const auto index = match(accounts, *identity, fp);
@@ -262,6 +285,7 @@ std::optional<QString> AccountStore::store(const QByteArray &data, QString *erro
     if (index) accounts[*index] = account;
     else accounts.append(account);
     if (!save(accounts)) {
+        if (!index) secrets::removeProtected(secretPath(account.id));
         if (error) *error = QStringLiteral("cannot write codex-accounts.json");
         return std::nullopt;
     }
@@ -285,9 +309,19 @@ bool AccountStore::keepCurrentLogin(QByteArray *current, bool *exists, QString *
     return store(*current, error).has_value();
 }
 
+static bool usableForAccount(const QByteArray &data, const Account &account) {
+    const auto identity = parseIdentity(data);
+    if (!identity || !parseCredentials(data)) return false;
+    return (account.kind.isEmpty() || account.kind == "unknown" || identity->kind == account.kind)
+        && (account.accountId.isEmpty() || account.accountId.compare(identity->accountId, Qt::CaseInsensitive) == 0)
+        && (account.email.isEmpty() || identity->email.isEmpty()
+            || account.email.compare(identity->email, Qt::CaseInsensitive) == 0);
+}
+
 bool AccountStore::switchTo(const QString &id, QString *error) {
     const QMutexLocker locker(&accountsLock());
-    const QList<Account> accounts = load();
+    QList<Account> accounts;
+    if (!loadChecked(accounts, error)) return false;
     const auto target = std::find_if(accounts.cbegin(), accounts.cend(), [&](const Account &a) { return a.id == id; });
     if (target == accounts.cend()) {
         if (error) *error = QStringLiteral("unknown account");
@@ -297,7 +331,7 @@ bool AccountStore::switchTo(const QString &id, QString *error) {
     QByteArray current;
     if (!keepCurrentLogin(&current, &exists, error)) return false;
     const auto data = secret(id);
-    if (!data) {
+    if (!data || !usableForAccount(*data, *target)) {
         if (error) *error = QStringLiteral("the saved copy of this account cannot be read");
         return false;
     }
@@ -306,30 +340,51 @@ bool AccountStore::switchTo(const QString &id, QString *error) {
 
 bool AccountStore::remove(const QString &id, QString *error) {
     const QMutexLocker locker(&accountsLock());
-    QList<Account> accounts = load();
-    const auto it = std::find_if(accounts.begin(), accounts.end(), [&](const Account &a) { return a.id == id; });
-    if (it == accounts.end()) return true;
-    const auto activeAccount = active();
-    const bool wasActive = activeAccount && activeAccount->id == id;
-    accounts.erase(it);
-    QFile::remove(secretPath(id));
-    if (!save(accounts)) {
+    QList<Account> accounts;
+    if (!loadChecked(accounts, error)) return false;
+    QList<Account> remaining = accounts;
+    const auto removed = std::remove_if(remaining.begin(), remaining.end(), [&](const Account &a) { return a.id == id; });
+    if (removed == remaining.end()) return true;
+    remaining.erase(removed, remaining.end());
+
+    const QByteArray current = readAuthData(m_authPath);
+    const QString currentFingerprint = fingerprint(current);
+    const auto identity = parseIdentity(current);
+    const auto activeIndex = identity ? match(accounts, *identity, currentFingerprint) : std::nullopt;
+    const bool wasActive = activeIndex && accounts.at(*activeIndex).id == id;
+    std::optional<QByteArray> next;
+    if (wasActive && !remaining.isEmpty()) {
+        next = secret(remaining.first().id);
+        if (!next || !usableForAccount(*next, remaining.first())) {
+            if (error) *error = QStringLiteral("the saved copy of the next account cannot be read");
+            return false;
+        }
+    }
+
+    // Keep the outgoing copy until the active login and account list are both updated.
+    if (!save(remaining)) {
         if (error) *error = QStringLiteral("cannot write codex-accounts.json");
         return false;
     }
-    if (!wasActive) return true;
-    bool exists = false;
-    const QByteArray current = readAll(m_authPath, &exists);
-    if (!accounts.isEmpty()) {
-        const auto next = secret(accounts.first().id);
-        return next && replaceIfUnchanged(m_authPath, fingerprint(current), *next, error);
+    QString failure;
+    if (wasActive) {
+        if (next) {
+            replaceIfUnchanged(m_authPath, currentFingerprint, *next, &failure);
+        } else if (readAuthData(m_authPath) != current) {
+            failure = QStringLiteral("auth.json changed meanwhile");
+        } else if (!QFile::remove(m_authPath)) {
+            failure = QStringLiteral("cannot remove auth.json");
+        }
     }
-    // No account left: sign out of Codex, as on macOS.
-    if (exists && !QFile::remove(m_authPath)) {
-        if (error) *error = QStringLiteral("cannot remove auth.json");
-        return false;
+    if (failure.isEmpty() && secrets::removeProtected(secretPath(id))) return true;
+    if (failure.isEmpty()) {
+        failure = QStringLiteral("cannot remove the saved account credentials");
+        if (wasActive && !replaceIfUnchanged(m_authPath, next ? fingerprint(*next) : QString(), current, nullptr))
+            failure += QStringLiteral(". Could not restore auth.json");
     }
-    return true;
+    if (!save(accounts)) failure += QStringLiteral(". Could not restore codex-accounts.json");
+    if (error) *error = failure;
+    return false;
 }
 
 std::optional<QString> AccountStore::addFromFile(const QString &authPath, QString *error) {
@@ -352,9 +407,11 @@ std::optional<QString> AccountStore::addFromFile(const QString &authPath, QStrin
 
 void AccountStore::persistRefreshed(const QString &oldFingerprint, const QByteArray &data) {
     const QMutexLocker locker(&accountsLock());
-    QList<Account> accounts = load();
+    QList<Account> accounts;
+    if (!loadChecked(accounts, nullptr)) return;
     for (Account &account : accounts) {
         if (account.fingerprint != oldFingerprint) continue;
+        if (!usableForAccount(data, account)) return;
         if (!secrets::writeProtected(secretPath(account.id), data)) return;
         account.fingerprint = fingerprint(data);
         account.updatedAtMs = QDateTime::currentMSecsSinceEpoch();

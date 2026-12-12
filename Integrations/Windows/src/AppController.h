@@ -286,6 +286,7 @@ private:
     QVariantMap m_usageMap;
     QuotaService *m_quota = nullptr;
     QVariantMap m_quotaMap;
+    QTimer m_badgeExpiry;
     QVariantMap m_claudeUi;
     QString m_claudeUiState; // ClaudeUiMonitor state key, "" when the check is off
     UpdateService *m_updater = nullptr;

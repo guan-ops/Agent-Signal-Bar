@@ -268,7 +268,7 @@ int hook(HookKind kind, const QStringList &arguments) {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         asb::SignalStateFile file(asb::SignalStateFile::defaultPath());
         const auto result = file.update(
-            [&](asb::SignalStore &store) { store.applySessionSignal(signal, sessionID, agent, label, now, now); }, now,
+            [&](asb::SignalStore &store) { store.applySessionSignal(signal, sessionID, agent, label, now, now, !parsed.sessionID); }, now,
             kHookLockTimeoutMs);
         if (!result) printError(commandName() + ": state file busy, event dropped");
     } catch (const CliError &error) {

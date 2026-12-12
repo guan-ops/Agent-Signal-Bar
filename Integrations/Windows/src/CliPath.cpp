@@ -14,7 +14,7 @@ QString normalized(const QString &entry, const Expand &expand) {
     QString value = entry.trimmed();
     if (value.size() >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.mid(1, value.size() - 2);
     if (expand) value = expand(value);
-    value = QDir::fromNativeSeparators(value);
+    value.replace('\\', '/');
     while (value.size() > 1 && value.endsWith('/') && !value.endsWith(":/")) value.chop(1);
     return value.toLower();
 }

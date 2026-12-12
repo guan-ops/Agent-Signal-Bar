@@ -106,7 +106,7 @@ SignalStore::PruneResult SignalStore::prune(qint64 now) {
     PruneResult result;
     result.hadSessionsBeforePrune = !m_sessions.isEmpty();
     for (auto it = m_sessions.begin(); it != m_sessions.end();) {
-        if (now - it->updatedAt > ttlFor(it->signal)) {
+        if (it->updatedAt > now + 60'000 || now - it->updatedAt > ttlFor(it->signal)) {
             if (expiredSessionMarksStale(it->signal)) result.removedNonCompletedSession = true;
             it = m_sessions.erase(it);
         } else {
@@ -158,10 +158,22 @@ void SignalStore::appendEvent(const QString &sessionID, const QString &agent, co
     compactEvents();
 }
 
-SignalSnapshot SignalStore::applySessionSignal(const QString &signal, const QString &sessionID, const QString &agent,
-                                               const QString &lastEvent, qint64 eventDate, qint64 now) {
+SignalSnapshot SignalStore::applySessionSignal(const QString &signal, const QString &rawID, const QString &agent,
+                                               const QString &lastEvent, qint64 eventDate, qint64 now, bool isolateSource) {
+    if (eventDate > now + 60'000) return readSnapshot(now);
+    QString sessionID = rawID;
+    if (isolateSource && !agent.isEmpty()) {
+        const QString scoped = agent + ':' + rawID;
+        if ((m_sessions.contains(rawID) && m_sessions.value(rawID).agent != agent)
+            || (m_sessions.contains(scoped) && m_sessions.value(scoped).agent == agent)) {
+            sessionID = scoped;
+            while (m_sessions.contains(sessionID) && m_sessions.value(sessionID).agent != agent)
+                sessionID = agent + ':' + sessionID;
+        }
+    }
     const std::optional<SessionRecord> existingBeforePrune =
-        m_sessions.contains(sessionID) ? std::optional(m_sessions.value(sessionID)) : std::nullopt;
+        m_sessions.contains(sessionID) && m_sessions.value(sessionID).updatedAt <= now + 60'000
+            ? std::optional(m_sessions.value(sessionID)) : std::nullopt;
     if (existingBeforePrune && existingBeforePrune->updatedAt > eventDate) return snapshot();
 
     const PruneResult pruneResult = prune(now);

@@ -12,6 +12,7 @@ namespace asb::secrets {
 std::optional<QByteArray> protect(const QByteArray &plain);
 std::optional<QByteArray> unprotect(const QByteArray &cipher);
 bool writeProtected(const QString &path, const QByteArray &plain);
+bool removeProtected(const QString &path);
 std::optional<QByteArray> readProtected(const QString &path);
 
 } // namespace asb::secrets

@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -104,20 +105,6 @@ QString findEmail(const QJsonValue &value, int depth = 0) {
         }
     }
     return QString();
-}
-
-QString chatgptBaseUrl(const QString &configPath) {
-    QFile file(configPath);
-    if (file.open(QIODevice::ReadOnly)) {
-        static const QRegularExpression line("^\\s*chatgpt_base_url\\s*=\\s*[\"']([^\"']+)[\"']", QRegularExpression::MultilineOption);
-        const auto match = line.match(QString::fromUtf8(file.readAll()));
-        if (match.hasMatch()) {
-            QString base = match.captured(1).trimmed();
-            while (base.endsWith('/')) base.chop(1);
-            if (base.startsWith("https://")) return base;
-        }
-    }
-    return QStringLiteral("https://chatgpt.com/backend-api");
 }
 
 HttpRequest get(const QString &url, int timeoutMs = 30'000) {
@@ -253,11 +240,17 @@ Refreshed refreshToken(const codexauth::Credentials &credentials, const Http &ht
     }
     const QJsonObject json = object(response.body);
     if (response.status < 200 || response.status > 299 || json.isEmpty()) return result;
+    const QString access = json.value("access_token").toString().trimmed();
+    if (access.isEmpty()) return result;
+    for (const char *key : {"refresh_token", "id_token", "account_id"}) {
+        if (json.contains(key) && json.value(key).toString().trimmed().isEmpty()) return result;
+    }
     result.credentials = credentials;
-    result.credentials.accessToken = json.value("access_token").toString(credentials.accessToken);
+    result.credentials.accessToken = access;
     result.credentials.refreshToken = json.value("refresh_token").toString(credentials.refreshToken);
     result.credentials.idToken = json.value("id_token").toString(credentials.idToken);
     result.credentials.accountId = json.value("account_id").toString(credentials.accountId);
+    if (!credentials.accountId.isEmpty() && result.credentials.accountId != credentials.accountId) return result;
     result.ok = true;
     return result;
 }
@@ -275,14 +268,18 @@ HttpRequest codexUsageRequest(const QString &url, const codexauth::Credentials &
 CodexResult fetchCodex(const CodexOptions &options, const Http &http, qint64 nowMs) {
     CodexResult result;
     // Closed right away: Windows cannot replace a file that is still open (the refresh write-back).
-    const QByteArray authData = [&] {
-        QFile file(options.authPath);
-        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
-    }();
+    const QByteArray authData = codexauth::readAuthData(options.authPath);
     std::optional<codexauth::Credentials> credentials = codexauth::parseCredentials(authData);
-    const QString base = chatgptBaseUrl(options.configPath);
-    const QString usageUrl = base.contains("/backend-api") ? base + "/wham/usage" : base + "/api/codex/usage";
-    if (credentials) result.authFingerprint = credentials->fingerprint;
+    // Never send a login to a destination chosen by a Codex configuration file.
+    const QString base = QStringLiteral("https://chatgpt.com/backend-api");
+    const QString usageUrl = base + "/wham/usage";
+    result.authFingerprint = credentials ? credentials->fingerprint : codexauth::fingerprint(authData);
+    // A cookie-only login is supported when no local login exists. A damaged or unreadable
+    // login cannot establish which account the cookie belongs to.
+    if (!credentials && (!authData.isEmpty() || QFileInfo::exists(options.authPath))) {
+        result.error = QStringLiteral("noCredentials");
+        return result;
+    }
 
     const auto fetchResetCredits = [&](const codexauth::Credentials &c) {
         HttpRequest request = get(base + "/wham/rate-limit-reset-credits", 4000);
@@ -349,13 +346,20 @@ CodexResult fetchCodex(const CodexOptions &options, const Http &http, qint64 now
         }
         if (!r.ok) return true; // keep the current token
         const QByteArray data = codexauth::refreshedAuthData(credentials->fileData, r.credentials, nowMs);
+        const auto candidate = codexauth::parseCredentials(data);
+        if (!candidate || candidate->apiKey
+            || (!credentials->email.isEmpty() && !candidate->email.isEmpty()
+                && credentials->email.compare(candidate->email, Qt::CaseInsensitive) != 0)) {
+            result.error = QStringLiteral("refreshFailed");
+            return false;
+        }
         if (options.persistRefreshed) options.persistRefreshed(credentials->fingerprint, data);
         QString error;
         if (!codexauth::replaceIfUnchanged(options.authPath, credentials->fingerprint, data, &error)) {
             result.error = QStringLiteral("credentialsChanged");
             return false;
         }
-        credentials = codexauth::parseCredentials(data);
+        credentials = candidate;
         result.authFingerprint = credentials->fingerprint;
         refreshed = true;
         return true;

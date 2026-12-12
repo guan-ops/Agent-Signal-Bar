@@ -35,13 +35,13 @@ public:
     void setCurrency(const QString &code);
     // New agent events: the next scan comes on the short cadence.
     void noteActivity() { m_activity = true; }
-    void requestScan();
+    void requestScan(bool rebuild = false);
 
     const asb::usage::Report &codex() const { return m_codex; }
     const asb::usage::Report &claude() const { return m_claude; }
     bool scanning() const { return m_scanning; }
-    bool hasResult() const { return m_completedAtMs > 0; }
-    qint64 completedAtMs() const { return m_completedAtMs; }
+    bool hasResult(bool claude = false) const { return completedAtMs(claude) > 0; }
+    qint64 completedAtMs(bool claude = false) const { return claude ? m_claudeCompletedAtMs : m_completedAtMs; }
     bool hasCatalog() const { return m_catalog != nullptr; }
     // USD -> `code`; {1, "USD"} without a valid rate.
     std::pair<double, QString> rate(const QString &code) const;
@@ -79,6 +79,8 @@ private:
     qint64 m_catalogFetchedAtMs = 0;
     qint64 m_lastScanMs = 0;
     qint64 m_completedAtMs = 0;
+    qint64 m_claudeCompletedAtMs = 0;
+    bool m_rebuildPending = false;
     bool m_started = false;
     bool m_scanning = false;
     bool m_rescanPending = false;

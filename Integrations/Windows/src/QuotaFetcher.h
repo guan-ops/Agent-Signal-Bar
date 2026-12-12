@@ -2,7 +2,7 @@
 // ClaudeWebUsageService. Requests go only to the fixed provider endpoints below, with no
 // redirects followed and no cookies stored; nothing here runs on the GUI thread.
 //
-// Codex: GET {chatgpt_base_url or https://chatgpt.com/backend-api}/wham/usage with the OAuth
+// Codex: GET https://chatgpt.com/backend-api/wham/usage with the OAuth
 // token from auth.json (Bearer, ChatGPT-Account-Id). The token is refreshed at
 // auth.openai.com/oauth/token when last_refresh is missing or older than 8 days, or after a
 // 401/403, and written back to auth.json only if the file still holds the bytes it was read with
@@ -81,7 +81,7 @@ std::optional<ResetCredits> parseResetCredits(const QByteArray &json);
 
 struct CodexOptions {
     QString authPath;   // ...\.codex\auth.json
-    QString configPath; // ...\.codex\config.toml (chatgpt_base_url)
+    QString configPath; // Legacy option, ignored for credential-bearing requests.
     QString cookieHeader; // pasted Cookie header, empty = cookies off
     std::function<void(const QString &oldFingerprint, const QByteArray &data)> persistRefreshed;
 };

@@ -63,7 +63,7 @@ QList<SessionStatus> detect(const QList<ProcessInfo> &processes, qint64 now) {
     for (const Definition &d : definitions()) {
         const bool running = std::any_of(processes.cbegin(), processes.cend(), [&](const ProcessInfo &p) {
             if (d.requiresVisibleWindow && !p.hasVisibleWindow) return false;
-            const QString path = QDir::fromNativeSeparators(p.path).toLower();
+            const QString path = QString(p.path).replace('\\', '/').toLower();
             return d.match(path, QFileInfo(path).fileName());
         });
         if (!running) continue;

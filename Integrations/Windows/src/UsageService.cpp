@@ -63,7 +63,11 @@ void UsageService::start(const QStringList &codexRoots, std::function<QStringLis
 void UsageService::setCodexRoots(const QStringList &roots) {
     if (!m_started) return;
     m_codexScanner = std::make_shared<asb::usage::CodexScanner>(roots);
+    m_codex = {};
+    m_completedAtMs = 0;
+    const bool deferred = m_paused || m_scanning;
     requestScan();
+    if (deferred) emit changed();
 }
 
 void UsageService::setPaused(bool paused) {
@@ -77,13 +81,11 @@ void UsageService::setCurrency(const QString &code) {
     emit changed();
 }
 
-void UsageService::requestScan() {
-    if (!m_started || m_paused) return;
-    if (m_scanning) {
-        m_rescanPending = true;
-        return;
-    }
-    startScan();
+void UsageService::requestScan(bool rebuild) {
+    m_rebuildPending |= rebuild;
+    if (!m_started) return;
+    m_rescanPending = true;
+    if (!m_paused && !m_scanning) startScan();
 }
 
 void UsageService::tick() {
@@ -99,10 +101,11 @@ void UsageService::tick() {
     if (m_paused || m_scanning) return;
     qint64 interval = m_activity ? kActiveIntervalMs : kIdleIntervalMs;
     if (m_lowPower) interval *= 2;
-    if (m_completedAtMs == 0 || now - m_lastScanMs >= interval) startScan();
+    if (m_rescanPending || m_completedAtMs == 0 || now - m_lastScanMs >= interval) startScan();
 }
 
 void UsageService::startScan() {
+    m_rescanPending = false;
     m_scanning = true;
     m_activity = false;
     m_lastScanMs = nowMs();
@@ -112,20 +115,26 @@ void UsageService::startScan() {
     auto claude = m_claudeScanner;
     auto catalog = m_catalog;
     const qint64 now = m_lastScanMs;
-    QThreadPool::globalInstance()->start([self, codex, claude, catalog, now] {
+    const bool rebuild = m_rebuildPending;
+    m_rebuildPending = false;
+    QThreadPool::globalInstance()->start([self, codex, claude, catalog, now, rebuild] {
+        if (rebuild) {
+            codex->clearMemo();
+            claude->clearMemo();
+        }
         const asb::usage::Report codexReport = codex->scan(now, kHistoryDays, catalog.get());
         const asb::usage::Report claudeReport = claude->scan(now, kHistoryDays, catalog.get());
-        QMetaObject::invokeMethod(self.data(), [self, codexReport, claudeReport] {
+        QMetaObject::invokeMethod(self.data(), [self, codex, codexReport, claudeReport] {
             if (!self) return;
-            self->m_codex = codexReport;
+            self->m_claudeCompletedAtMs = nowMs();
+            if (self->m_codexScanner == codex) {
+                self->m_codex = codexReport;
+                self->m_completedAtMs = self->m_claudeCompletedAtMs;
+            }
             self->m_claude = claudeReport;
             self->m_scanning = false;
-            self->m_completedAtMs = nowMs();
             emit self->changed();
-            if (self->m_rescanPending) {
-                self->m_rescanPending = false;
-                self->requestScan();
-            }
+            if (self->m_rescanPending) self->requestScan();
         }, Qt::QueuedConnection);
     });
 }

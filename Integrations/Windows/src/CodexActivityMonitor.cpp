@@ -232,7 +232,7 @@ QList<ActivityMonitor::Line> ActivityMonitor::completeLines(const QByteArray &da
         nextOffset = startOffset + newline + 1;
         lineStart = newline + 1;
     }
-    if (dropLeadingPartial && !lines.isEmpty()) lines.removeFirst();
+    if (dropLeadingPartial && !lines.isEmpty() && !data.startsWith('\n')) lines.removeFirst();
     // String(data:encoding:.utf8) drops lines that are not valid UTF-8.
     QList<Line> valid;
     for (const Line &line : std::as_const(lines)) {
@@ -244,12 +244,12 @@ QList<ActivityMonitor::Line> ActivityMonitor::completeLines(const QByteArray &da
 }
 
 QList<ActivityMonitor::Line> ActivityMonitor::readInitialTail(const SessionFile &file) {
-    const qint64 start = file.size > m_options.maxInitialTailBytes ? file.size - m_options.maxInitialTailBytes : 0;
+    const qint64 start = file.size > m_options.maxInitialTailBytes ? file.size - m_options.maxInitialTailBytes - 1 : 0;
     QFile f(file.path);
     if (!f.open(QIODevice::ReadOnly) || !f.seek(start)) return {};
     const QByteArray data = f.readAll();
     qint64 next = start;
-    const QList<Line> lines = completeLines(data, start, start > 0, next);
+    const QList<Line> lines = completeLines(data, start, file.size > m_options.maxInitialTailBytes, next);
     m_cursors.insert(file.path, Cursor{file.bornMs, file.modifiedMs, next, readAnchor(file.path, next)});
     return lines;
 }
@@ -287,8 +287,8 @@ QList<ActivityMonitor::Line> ActivityMonitor::readNewLines(const SessionFile &fi
             m_cursors.insert(file.path, Cursor{file.bornMs, file.modifiedMs, file.size, readAnchor(file.path, file.size)});
             return {};
         }
-        start = file.size > m_options.maxInitialTailBytes ? file.size - m_options.maxInitialTailBytes : 0;
-        dropLeadingPartial = start > 0;
+        start = file.size > m_options.maxInitialTailBytes ? file.size - m_options.maxInitialTailBytes - 1 : 0;
+        dropLeadingPartial = file.size > m_options.maxInitialTailBytes;
     }
 
     QFile f(file.path);
@@ -351,7 +351,7 @@ QList<Activity> ActivityMonitor::parse(const QList<Line> &lines, const SessionFi
 bool ActivityMonitor::shouldAccept(const Activity &a, qint64 now) const {
     if (!a.timestampMs) return true;
     const qint64 age = now - *a.timestampMs;
-    return age <= (isShortLivedReplaySignal(a.signal) ? m_options.completedLookbackMs : m_options.initialLookbackMs);
+    return age >= -60'000 && age <= (isShortLivedReplaySignal(a.signal) ? m_options.completedLookbackMs : m_options.initialLookbackMs);
 }
 
 bool ActivityMonitor::shouldAcceptAfterCompletion(const Activity &a) const {

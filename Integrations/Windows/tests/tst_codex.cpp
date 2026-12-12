@@ -24,6 +24,7 @@
 #include "../src/Appcast.h"
 #include "../src/UpdateService.h"
 #include "../src/QuotaService.h"
+#include "../src/UsageService.h"
 
 #include <QLockFile>
 #include <QBuffer>
@@ -290,6 +291,20 @@ private slots:
         QCOMPARE(monitor.poll(now).activities.size(), 0); // replayed once only
     }
 
+    void initialTailPreservesEventExactlyOnLineBoundary() {
+        QTemporaryDir dir;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const auto row = line(now - 1000, "event_msg", R"({"type":"task_started"})");
+        append(dir.filePath(kRolloutName), QByteArray("{}\n") + row);
+        codex::ActivityMonitor::Options options;
+        options.replaysInitialHistory = true;
+        options.maxInitialTailBytes = row.size();
+        codex::ActivityMonitor monitor({{dir.path(), QString()}}, options);
+        const auto result = monitor.poll(now);
+        QCOMPARE(result.activities.size(), 1);
+        QCOMPARE(result.activities.first().signal, QString("thinking"));
+    }
+
     void monitorPrimesThenTailsAppends() {
         QTemporaryDir dir;
         const QString day = dir.path() + "/2026/03/01";
@@ -493,6 +508,29 @@ private slots:
         SignalStore broken;
         broken.loadJson(QJsonObject{{"sessions", QJsonObject{{"x", QJsonObject{{"signal", "Working"}}}}}}, written);
         QCOMPARE(broken.readSnapshot(written).aggregate, QString("stale"));
+    }
+
+    void hooksProtectIndependentSourcesAndRejectClockSkew() {
+        const qint64 now = 1'800'000'000'000;
+        SignalStore store;
+        store.applySessionSignal("working", "same", "claude-code", "PreToolUse", now, now, true);
+        store.applySessionSignal("working", "same", "local-script", "AgentStarted", now, now, true);
+        QCOMPARE(store.readSnapshot(now).sessions.size(), 2);
+        store.applySessionSignal("session_end", "same", "claude-code", "SessionEnd", now, now, true);
+        const auto active = store.readSnapshot(now);
+        QCOMPARE(active.sessions.size(), 1);
+        QCOMPARE(active.sessions.first().agent, QString("local-script"));
+        store.applySessionSignal("done", "same", "local-script", "Stop", now + 800, now + 800, true);
+        store.applySessionSignal("working", "same", "local-script", "AgentStarted", now + 100, now + 800, true);
+        store.applySessionSignal("working", "same", "local-script", "AgentStarted", now + 90'000, now + 800, true);
+        QCOMPARE(store.readSnapshot(now + 800).aggregate, QString("done"));
+
+        SignalStore old;
+        old.applySessionSignal("working", "a", "fixture", "Start", now + 90'000, now + 90'000);
+        SignalStore restored;
+        restored.loadJson(old.toJson(), now);
+        QVERIFY(restored.readSnapshot(now).sessions.isEmpty());
+        QVERIFY(restored.readSnapshot(now).aggregate != "working");
     }
 
     void stateFileSharesUpdatesUnderTheLock() {
@@ -818,6 +856,16 @@ private slots:
         QVERIFY(snapshot.sessions.isEmpty());
     }
 
+    void uninstallPreservesSimilarlyNamedExternalHooks() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("settings.json");
+        const QByteArray original = R"({"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"C:/tools/agent-signal-notifier.exe"},{"type":"command","command":"C:/tools/AgentSignal/report.exe"},{"type":"command","command":"C:/other/agent-signal.exe","args":["status"]}]}]}})";
+        writeFile(path, original);
+        const auto result = hooks::ClaudeHookInstaller(dir.path(), dir.filePath("agent-signal.exe")).uninstall();
+        QVERIFY(result.ok && !result.changed);
+        QCOMPARE(readJson(path), QJsonDocument::fromJson(original).object());
+    }
+
     void installerWritesCodexHooksJson() {
         QTemporaryDir dir;
         const QString home = dir.path() + "/codex";
@@ -846,7 +894,8 @@ private slots:
         QCOMPARE(block.value("matcher").toString(), QString("*"));
         const QJsonObject entry = block.value("hooks").toArray()[0].toObject();
         QVERIFY(!entry.contains("args"));
-        QCOMPARE(entry.value("command").toString(), hooks::ClaudeHookInstaller::commandPath(exe) + " codex-hook Stop");
+        const QString program = hooks::ClaudeHookInstaller::commandPath(exe);
+        QCOMPARE(entry.value("command").toString(), (program.contains(' ') ? '"' + program + '"' : program) + " codex-hook Stop");
         QCOMPARE(json.value("hooks").toObject().value("PermissionRequest").toArray()[0].toObject()
                      .value("hooks").toArray()[0].toObject().value("timeout").toInt(), 10);
         QVERIFY(installer.check().configured);
@@ -917,7 +966,8 @@ private slots:
         const QString sessions = dir.path() + "/codex/sessions";
         const QString archived = dir.path() + "/codex/archived_sessions";
         QByteArray a;
-        a += codexLine("session_meta", isoAt(19, 8), {{"id", "A"}, {"cwd", "C:\\work\\alpha"}, {"timestamp", isoAt(19, 8)}});
+        const QString projectPath = dir.filePath("work/alpha");
+        a += codexLine("session_meta", isoAt(19, 8), {{"id", "A"}, {"cwd", projectPath}, {"timestamp", isoAt(19, 8)}});
         a += codexLine("turn_context", isoAt(19, 8), {{"model", "gpt-5.5"}});
         a += codexLine("event_msg", isoAt(19, 8), {{"type", "task_started"}, {"turn_id", "t1"}});
         a += tokenCount(isoAt(19, 9), codexUsage(1000, 200, 100), codexUsage(1000, 200, 100));
@@ -981,7 +1031,7 @@ private slots:
                                            [](const usage::Session &s) { return s.id == "A"; });
         QVERIFY(sessionA != report.sessions.cend());
         QCOMPARE(sessionA->totalTokens, 304'300);
-        QCOMPARE(sessionA->projectPath, QString("C:\\work\\alpha"));
+        QCOMPARE(sessionA->projectPath, QDir::toNativeSeparators(projectPath));
         QCOMPARE(sessionA->models, (QStringList{"gpt-5.5", "gpt-6-astra"}));
         QCOMPARE(report.sessions.first().id, QString("A")); // newest activity first
 
@@ -1030,7 +1080,8 @@ private slots:
                                     {"cache_read_input_tokens", 5000}, {"output_tokens", 10}};
         QJsonObject m1Final = m1Partial;
         m1Final.insert("output_tokens", 50);
-        QByteArray main = jsonLine({{"type", "user"}, {"sessionId", "S1"}, {"cwd", "C:\\work\\beta"}, {"timestamp", isoAt(20, 9)}});
+        const QString projectPath = dir.filePath("work/beta");
+        QByteArray main = jsonLine({{"type", "user"}, {"sessionId", "S1"}, {"cwd", projectPath}, {"timestamp", isoAt(20, 9)}});
         main += assistant(isoAt(20, 9, 1), "m1", "r1", "claude-sonnet-4-5", m1Partial);
         main += assistant(isoAt(20, 9, 2), "m1", "r1", "claude-sonnet-4-5", m1Final);
         main += assistant(isoAt(20, 9, 3), "m2", "r2", "claude-opus-4-1", {{"input_tokens", 10}, {"output_tokens", 5}});
@@ -1048,12 +1099,13 @@ private slots:
         QCOMPARE(day->models.value("claude-sonnet-4-5").totalTokens, 6150); // counted once, final chunk
         QCOMPARE(day->models.value("claude-opus-4-1").totalTokens, 15);
         QCOMPARE(day->models.value("claude-opus-4-1").incomplete, 1);
+        QCOMPARE(day->incomplete, 1);
         QCOMPARE(day->totalTokens, 6150 + 15 + 200);
         QVERIFY(qFuzzyCompare(*day->cost, 0.00675 + 0.000525));
         QVERIFY(!day->models.value("claude-unknown-9").cost);
         QVERIFY(day->partial);
         QCOMPARE(report.sessions.size(), 1);
-        QCOMPARE(report.sessions.first().projectPath, QString("C:\\work\\beta"));
+        QCOMPARE(report.sessions.first().projectPath, QDir::toNativeSeparators(projectPath));
         QCOMPARE(report.sessions.first().totalTokens, 6365);
 
         // Default roots are looked up on every scan: a Claude desktop session started later is found.
@@ -1115,6 +1167,75 @@ private slots:
         QVERIFY(findDay(reread, 20));
         QCOMPARE(findDay(reread, 20)->totalTokens, 15);
 #endif
+    }
+
+    void codexUsageScansNewDirectoryImmediatelyAfterResume() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString stamp = iso(QDateTime::currentMSecsSinceEpoch());
+        const auto rollout = [&](const QString &id) {
+            return codexLine("session_meta", stamp, {{"id", id}, {"timestamp", stamp}})
+                + codexLine("turn_context", stamp, {{"model", "gpt-5.5"}})
+                + tokenCount(stamp, codexUsage(10, 0, 2), codexUsage(10, 0, 2));
+        };
+        writeFile(dir.filePath("old/rollout-a.jsonl"), rollout("fixture-a"));
+        writeFile(dir.filePath("new/rollout-b.jsonl"), rollout("fixture-b"));
+        UsageService service;
+        service.setLowPower(true);
+        service.start({dir.filePath("old")}, [] { return QStringList(); }, dir.filePath("cache"), false);
+        QTRY_COMPARE(service.codex().sessions.size(), 1);
+        QCOMPARE(service.codex().sessions.first().id, QString("fixture-a"));
+        service.setPaused(true);
+        service.setCodexRoots({dir.filePath("new")});
+        QVERIFY(service.codex().sessions.isEmpty());
+        QVERIFY(!service.hasResult());
+        QVERIFY(service.hasResult(true));
+        QVERIFY(!service.scanning());
+        service.setPaused(false);
+        QTRY_COMPARE(service.codex().sessions.size(), 1);
+        QCOMPARE(service.codex().sessions.first().id, QString("fixture-b"));
+    }
+
+    void brokenIndexDoesNotReplaceSavedAccounts() {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("auth.json"), index = dir.filePath("codex-accounts.json");
+        codexauth::AccountStore store(dir.path(), file);
+        writeFile(file, R"({"tokens":{"access_token":"fixture","account_id":"A"}})");
+        QString error;
+        const auto a = store.saveCurrent(&error);
+        QVERIFY(a);
+        const auto original = store.secret(*a);
+        const QByteArray broken = "malformed JSON";
+        writeFile(index, broken);
+        writeFile(file, R"({"tokens":{"access_token":"other","account_id":"B"}})");
+        QVERIFY(!store.saveCurrent(&error));
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(codexauth::readAuthData(index), broken);
+        QVERIFY(store.secret(*a) == original);
+        QCOMPARE(QDir(dir.filePath("codex-accounts")).entryList(QDir::Files).size(), 1);
+    }
+
+    void scannerNoticesSameLengthRewriteAtSameMtime() {
+        QTemporaryDir dir;
+        const auto now = QDateTime::currentDateTimeUtc();
+        const QString path = dir.filePath("projects/fixture.jsonl");
+        const auto write = [&](int n) {
+            const QByteArray row = QJsonDocument(QJsonObject{
+                {"type", "assistant"}, {"sessionId", "fixture"}, {"timestamp", now.toString(Qt::ISODateWithMs)},
+                {"message", QJsonObject{{"model", "claude-sonnet-4-5"}, {"usage", QJsonObject{{"input_tokens", n}}}}}
+            }).toJson(QJsonDocument::Compact) + '\n';
+            writeFile(path, row);
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.setFileTime(now, QFileDevice::FileModificationTime));
+        };
+        asb::usage::ClaudeScanner scanner(QStringList{dir.filePath("projects")});
+        for (int n : {100, 900}) {
+            write(n);
+            const auto report = scanner.scan(now.toMSecsSinceEpoch(), 30, nullptr);
+            QCOMPARE(report.days.size(), 1);
+            QCOMPARE(report.days.first().totalTokens, qint64(n));
+        }
     }
 
     // Add Account with a codex that cannot start (a stale path after a CLI update): FailedToStart
@@ -1235,6 +1356,7 @@ private slots:
         quota::CodexOptions options;
         options.authPath = authPath;
         options.configPath = dir.path() + "/config.toml";
+        writeFile(options.configPath, "[profiles.other]\nchatgpt_base_url = \"https://unused.example.invalid\"\n");
         options.persistRefreshed = [&](const QString &oldFp, const QByteArray &) { persistedFrom = oldFp; };
         QString expectBearer = "Bearer a1";
         int usageStatus = 200;
@@ -1277,6 +1399,15 @@ private slots:
         QCOMPARE(result.resetCredits->availableCount, 1);
         QVERIFY(!calls.join('\n').contains("oauth/token"));
 
+        QVERIFY(calls.contains("GET https://chatgpt.com/backend-api/wham/usage"));
+        const auto intact = authJson("a1", "2026-11-01T00:00:00Z");
+        writeText(authPath, intact);
+        quota::fetchCodex(options, [](const quota::HttpRequest &) {
+            return quota::HttpResponse{200, R"({"access_token":""})", {}};
+        }, now);
+        QCOMPARE(codexauth::fingerprint(codexauth::readAuthData(authPath)), codexauth::fingerprint(intact));
+        QVERIFY(persistedFrom.isEmpty());
+
         // Older than 8 days: refresh first, written back over the unchanged file.
         writeText(authPath, authJson("a1", "2026-11-01T00:00:00Z"));
         const QString before = codexauth::fingerprint(authJson("a1", "2026-11-01T00:00:00Z"));
@@ -1286,11 +1417,8 @@ private slots:
         QVERIFY2(result.ok, qPrintable(result.error));
         QVERIFY(calls.first().contains("oauth/token"));
         QCOMPARE(persistedFrom, before);
-        const auto saved = codexauth::parseCredentials(readJson(authPath).isEmpty() ? QByteArray() : [&] {
-            QFile f(authPath);
-            f.open(QIODevice::ReadOnly);
-            return f.readAll();
-        }());
+        const auto saved = codexauth::parseCredentials(codexauth::readAuthData(authPath));
+        QVERIFY(saved.has_value());
         QCOMPARE(saved->accessToken, QString("a2"));
         QCOMPARE(saved->refreshToken, QString("r2"));
         QVERIFY(saved->lastRefreshMs.has_value());
@@ -1350,15 +1478,21 @@ private slots:
         QVERIFY2(idB.has_value(), qPrintable(error));
         QCOMPARE(store.active()->email, QString("b@example.com"));
         QCOMPARE(store.accounts().size(), 2);
-        // The secret copies are encrypted on disk.
+        // The Windows secret copies use DPAPI. The macOS development build uses fixture bytes.
+#ifdef Q_OS_WIN
         {
             QFile raw(dir.path() + "/data/codex-accounts/" + *idA + ".bin");
             QVERIFY(raw.open(QIODevice::ReadOnly));
             QVERIFY(!raw.readAll().contains("acct-a"));
         }
+#endif
 
         QVERIFY2(store.switchTo(*idA, &error), qPrintable(error));
         QCOMPARE(store.active()->id, *idA);
+        const auto original = login("a@example.com", "acct-a");
+        store.persistRefreshed(codexauth::fingerprint(original), login("b@example.com", "acct-b"));
+        store.persistRefreshed(codexauth::fingerprint(original), R"({"tokens":{"account_id":"acct-a"}})");
+        QVERIFY(store.secret(*idA) == original);
         // A refreshed token for A keeps A's saved copy current.
         const QByteArray refreshed = login("a@example.com", "acct-a") + " ";
         store.persistRefreshed(codexauth::fingerprint(login("a@example.com", "acct-a")), refreshed);
