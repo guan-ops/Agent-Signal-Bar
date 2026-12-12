@@ -129,16 +129,15 @@ class ConcurrentConfigChangeError(RuntimeError):
 
 
 def parse_hook_home(value: str) -> Path:
-    path = Path(value)
-    if not value.strip() or ".." in path.parts:
-        raise argparse.ArgumentTypeError("Expected a home directory without '..'")
-    try:
-        home = path.resolve()
-    except (OSError, RuntimeError) as error:
-        raise argparse.ArgumentTypeError("Unable to resolve hook home") from error
-    if home == home.parent:
-        raise argparse.ArgumentTypeError("The filesystem root cannot be used as a hook home")
-    return home
+    if not value.strip() or ".." in Path(value).parts:
+        raise ValueError("Expected a home directory without '..'")
+    # Resolve system aliases such as /tmp in the parent, but never let a
+    # redirected home select a different tree outside that parent.
+    parent = os.path.realpath(os.path.dirname(os.path.abspath(value)))
+    home = os.path.realpath(value)
+    if home == os.sep or not home.startswith(os.path.join(parent, "")):
+        raise ValueError("Expected a hook home inside the selected parent directory")
+    return Path(home)
 
 
 def parse_args() -> argparse.Namespace:
@@ -175,8 +174,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--home",
-        type=parse_hook_home,
         default=None,
+        metavar="DIR",
         help="Home directory to use for config paths. Defaults to the current OS account home.",
     )
     parser.add_argument(
@@ -1088,7 +1087,11 @@ def main() -> int:
         print(f"[rollback] restored {target} from {args.rollback.expanduser()}")
         return 0
 
-    home = args.home if args.home is not None else current_user_home()
+    try:
+        home = parse_hook_home(args.home) if args.home is not None else current_user_home()
+    except (OSError, ValueError) as error:
+        print(f"install_hooks.py: --home: {error}", file=sys.stderr)
+        return 2
     target_specs = specs_for(
         home,
         codex_scope=args.codex_scope,

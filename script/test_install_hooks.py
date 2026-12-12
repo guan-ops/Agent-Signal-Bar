@@ -99,10 +99,20 @@ class ClaudeWorktreeHookTests(unittest.TestCase):
         for value in ("", "  ", "/", "/tmp/../other", "../relative"):
             argv = ["install_hooks.py", "--home", value, "--remove", "--include-recorded", "--install"]
             with self.subTest(value=value), mock.patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()), \
-                    mock.patch.object(install_hooks, "load_json") as load, self.assertRaises(SystemExit) as caught:
-                install_hooks.main()
-            self.assertEqual(caught.exception.code, 2)
+                    mock.patch.object(install_hooks, "load_json") as load:
+                self.assertEqual(install_hooks.main(), 2)
             load.assert_not_called()
+
+    def test_explicit_home_rejects_redirect_to_sibling_with_shared_prefix(self):
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+            root = Path(folder)
+            parent, other = root / "users", root / "users-other"
+            parent.mkdir()
+            other.mkdir()
+            (parent / "home").symlink_to(other, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                install_hooks.parse_hook_home(str(parent / "home"))
+            self.assertEqual(install_hooks.parse_hook_home(str(parent / "new")), parent / "new")
 
     def test_new_install_keeps_worktree_management_with_claude(self) -> None:
         with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
