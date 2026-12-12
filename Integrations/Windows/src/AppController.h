@@ -158,6 +158,7 @@ public:
     // Dark title bar following the theme, and rounded corners. The Windows app has no liquid
     // glass (Mica / Acrylic backdrop): its windows stay opaque.
     Q_INVOKABLE void applyWindowFrame(QWindow *window) const;
+    Q_INVOKABLE bool saveCapture(QWindow *window, const QString &name, bool releaseSurface) const;
     Q_INVOKABLE QString settingsFilePath() const;
     Q_INVOKABLE void checkCodexConnection();
     Q_INVOKABLE void checkClaudeHook();

@@ -40,6 +40,7 @@
 #include <QPointer>
 #include <QThreadPool>
 #include <QWindow>
+#include <QQuickWindow>
 
 #include <algorithm>
 #include <cmath>
@@ -1575,6 +1576,27 @@ void AppController::evaluateSounds() {
     const bool lit = asb::intensity(asb::LampColor::Green, signal, m_tick, false, effectCustomization()) > 0;
     if (lit && !m_greenWasLit) playSound("waiting", flash, "waiting");
     m_greenWasLit = lit;
+}
+
+bool AppController::saveCapture(QWindow *window, const QString &name, bool releaseSurface) const {
+    auto *quick = qobject_cast<QQuickWindow *>(window);
+    if (m_captureDir.isEmpty() || !quick || quick->size().isEmpty() || name.isEmpty()
+        || QFileInfo(name).fileName() != name) return false;
+
+    // A hidden Windows launch may leave the first settings window unexposed.
+    // Grab the current page synchronously, before QML can advance to another
+    // language. Qt can render an unexposed first window offscreen.
+    quick->create();
+    const QImage frame = quick->grabWindow();
+    if (frame.isNull() || !frame.save(QDir(m_captureDir).filePath(name + ".png"))) return false;
+
+    if (releaseSurface) {
+        // Discard the horizontal capture surface before restoring the vertical
+        // layout. The next show gets a new swap chain at the right size.
+        quick->hide();
+        quick->destroy();
+    }
+    return true;
 }
 
 void AppController::applyWindowFrame(QWindow *window) const {

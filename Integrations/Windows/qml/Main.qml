@@ -39,17 +39,17 @@ QtObject {
     }
 
     // ---- Capture mode -------------------------------------------------------------
-    // Grabs complete asynchronously on the next rendered frame, so every save gets a
-    // settle step before the window is hidden or the language/theme changes.
-    function grabStep(win, name) { return [() => save(win, name), () => {}] }
-    function save(win, name) {
-        const ok = win.contentItem.grabToImage(result => {
-            if (!result.saveToFile(App.captureDir + "/" + name + ".png")) console.warn("capture: could not save", name)
-        })
-        if (!ok) console.warn("capture: grab failed for", name, "visible", win.visible, win.width, win.height)
+    // Each timer step lets layout settle. A failed frame must fail the run,
+    // never leave a delayed save queued against the next page.
+    function save(win, name, releaseSurface = false) {
+        if (!App.saveCapture(win, name, releaseSurface)) {
+            captureTimer.stop()
+            console.error("Unable to capture", name)
+            Qt.exit(1)
+        }
     }
     function settingsStep(page, name) {
-        return [() => { settings.open(page) }].concat(grabStep(settings, name))
+        return [() => settings.open(page), () => save(settings, name)]
     }
     function captureSteps() {
         let steps = []
@@ -62,22 +62,22 @@ QtObject {
             for (const page of ["activity", "usage", "light", "connections", "general", "debug", "about"])
                 steps = steps.concat(settingsStep(page, "settings-" + page + "-" + variant.tag))
             steps.push(() => { settings.hide(); panel.present() })
-            steps = steps.concat(grabStep(panel, "panel-card-" + variant.tag))
+            steps.push(() => save(panel, "panel-card-" + variant.tag))
             steps.push(() => { panel.hide(); systemMenu.present() })
-            steps = steps.concat(grabStep(systemMenu, "panel-system-menu-" + variant.tag))
+            steps.push(() => save(systemMenu, "panel-system-menu-" + variant.tag))
             steps.push(() => { systemMenu.hide(); floating.show(); floating.raise(); floating.requestActivate() })
-            steps = steps.concat(grabStep(floating, "floating-" + variant.tag))
+            steps.push(() => save(floating, "floating-" + variant.tag))
             steps.push(() => { App.prefs.floatingLayout = "horizontal" })
-            steps = steps.concat(grabStep(floating, "floating-horizontal-" + variant.tag))
-            steps.push(() => { App.prefs.floatingLayout = "vertical"; floating.hide() })
+            steps.push(() => save(floating, "floating-horizontal-" + variant.tag, true))
+            steps.push(() => { App.prefs.floatingLayout = "vertical" })
         }
         // The update window: the permission prompt, a new version with Markdown notes, a download, ready.
         for (const variant of [{ lang: "zh-Hans", theme: "dark", tag: "zh-CN-dark" }, { lang: "en", theme: "light", tag: "en-light" }]) {
             steps.push(() => { App.prefs.language = variant.lang; App.prefs.theme = variant.theme; updateWindow.present(true) })
-            steps = steps.concat(grabStep(updateWindow, "update-permission-" + variant.tag))
+            steps.push(() => save(updateWindow, "update-permission-" + variant.tag))
             for (const stage of ["available", "downloading", "ready"]) {
                 steps.push(() => { App.setDemoUpdate(stage); updateWindow.present(false) })
-                steps = steps.concat(grabStep(updateWindow, "update-" + stage + "-" + variant.tag))
+                steps.push(() => save(updateWindow, "update-" + stage + "-" + variant.tag))
             }
             steps.push(() => { updateWindow.hide(); App.setDemoUpdate("") })
         }
@@ -86,7 +86,7 @@ QtObject {
         for (let i = 0; i < 4; ++i) steps.push(() => save(floating, "floating-permission-" + App.tick))
         steps.push(() => {})
         steps.push(() => floating.popoverWindow.toggle())
-        steps = steps.concat(grabStep(floating.popoverWindow, "floating-popover-zh-CN-dark"))
+        steps.push(() => save(floating.popoverWindow, "floating-popover-zh-CN-dark"))
         steps.push(() => { floating.popoverWindow.hide(); App.setDemoSignal("working") })
         steps.push(() => Qt.quit())
         return steps
