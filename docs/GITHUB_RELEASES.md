@@ -23,26 +23,23 @@ Workflow file:
 
 ## Release Flow
 
-Releases are created from Git tags. Use semantic version tags:
+Releases are created from `vX.Y.Z` tags on `main`. Branch names, which version number to pick
+(patch / minor / major), the `BUILD` rule and hotfixes are defined in
+[VERSIONING.md](VERSIONING.md). In short:
 
 ```bash
-v1.0.0
-v1.0.1
-v1.1.0
+git switch main && git pull --ff-only
+git switch -c release/<next-version>
+./script/bump_version.sh patch            # or minor / major; updates VERSION, BUILD, CHANGELOG, notes template
+# Fill in docs/releases/v<next-version>.md, open a PR to main and merge it.
+git switch main && git pull --ff-only
+./script/check_release_tag.sh v<next-version> --local
+git tag v<next-version>
+git push origin v<next-version>
 ```
 
-To publish a new release:
-
-```bash
-git status --short
-git pull --ff-only
-PREVIOUS_TAG=v<previous-version>
-NEXT_TAG=v<next-version>
-cp "docs/releases/${PREVIOUS_TAG}.md" "docs/releases/${NEXT_TAG}.md"
-# Edit docs/releases/${NEXT_TAG}.md before tagging.
-git tag "${NEXT_TAG}"
-git push origin "${NEXT_TAG}"
-```
+Right after checkout, the release workflow runs `./script/check_release_tag.sh` on the tag and
+stops before building if the tag, `VERSION`, `BUILD`, CHANGELOG or release notes disagree.
 
 Pushing the tag starts:
 
@@ -169,7 +166,7 @@ This keeps GitHub Releases readable instead of publishing only an automatic comm
 
 Before tagging a new version, confirm:
 
-- `VERSION` has the intended `VERSION=x.y.z` and monotonically increasing `BUILD=n`.
+- `./script/check_release_tag.sh v<next-version> --local` passes on `main` (version, `BUILD`, CHANGELOG row and release notes; see [VERSIONING.md](VERSIONING.md)).
 - `docs/releases/<tag>.md` exists and includes clear Chinese and English release notes.
 - `README.md` and `README.zh-CN.md` describe the current behavior.
 - `SPARKLE_PRIVATE_KEY` is configured in the `release` environment before pushing a tag. Both the macOS and the Windows appcasts are signed with it.
