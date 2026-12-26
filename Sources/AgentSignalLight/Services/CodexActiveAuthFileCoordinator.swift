@@ -39,6 +39,7 @@ enum CodexActiveAuthFileCoordinator {
 protocol CodexRefreshedCredentialPersisting: Sendable {
     func persistRefreshedAuthData(
         _ data: Data,
-        replacingAuthFingerprint authFingerprint: String
+        replacingAuthFingerprint authFingerprint: String,
+        previousAuthData: Data?
     ) throws
 }

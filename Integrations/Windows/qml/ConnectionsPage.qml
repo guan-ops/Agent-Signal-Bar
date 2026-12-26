@@ -39,7 +39,7 @@ SettingsPage {
             caption: true
             color: section.hookTone === "neutral" ? Theme.secondary : Theme.toneForeground(section.hookTone)
             textFormat: Text.PlainText
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             Layout.fillWidth: true
         }
         AsbText {
@@ -155,7 +155,7 @@ SettingsPage {
             caption: true
             color: codexTone === "neutral" ? Theme.secondary : Theme.toneForeground(codexTone)
             textFormat: Text.PlainText
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             Layout.fillWidth: true
         }
         // Wraps: in English the three buttons and the pill are wider than the page.

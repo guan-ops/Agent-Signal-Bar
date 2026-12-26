@@ -153,7 +153,12 @@ final class CostCurrencyStore: ObservableObject {
 
     func format(_ usd: Double?, partial: Bool = false, locale: Locale = .current) -> String {
         guard let amount = amount(usd: usd) else { return "—" }
-        return (partial ? "≥ " : "") + amount.value.formatted(
+        // Normalize floating-point summation noise at the ledger's nanounit
+        // precision. Round the converted total once, never each request.
+        let scale: Double = ["JPY", "KRW"].contains(amount.code) ? 1 : 100
+        let nanos = (amount.value * 1_000_000_000).rounded()
+        let display = nanos.isFinite ? (nanos / (1_000_000_000 / scale)).rounded() / scale : amount.value
+        return (partial ? "≥ " : "") + display.formatted(
             .currency(code: amount.code).presentation(.isoCode).locale(locale))
     }
 

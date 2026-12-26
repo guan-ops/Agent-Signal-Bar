@@ -21,6 +21,7 @@
         <file>qml/SecretField.qml</file>
         <file>qml/StatusPill.qml</file>
         <file>qml/QuotaLine.qml</file>
+        <file>qml/ResetCreditsLine.qml</file>
         <file>qml/MenuRow.qml</file>
         <file>qml/TrafficSignal.qml</file>
         <file>qml/TokenChart.qml</file>

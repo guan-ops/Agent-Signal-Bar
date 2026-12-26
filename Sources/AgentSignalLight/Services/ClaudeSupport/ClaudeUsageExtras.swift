@@ -10,6 +10,12 @@ enum ClaudeUsageSource: String, CaseIterable, Sendable {
 }
 
 enum ClaudeValue {
+    static func currency(_ value: Any?) -> String? {
+        guard let raw = text(value), raw.utf8.count == 3,
+              raw.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else { return nil }
+        return raw.uppercased()
+    }
+
     static func number(_ value: Any?) -> Double? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite,
               n.doubleValue >= 0 else { return nil }
@@ -45,7 +51,7 @@ struct ClaudeCloudCredits: Equatable, Sendable {
         if let locked = row["locked_reason"], !(locked is NSNull), !(locked is String) { return nil }
         let limit = ClaudeValue.number(row["limit_dollars"]), used = ClaudeValue.number(row["used_dollars"])
         let remaining = ClaudeValue.number(row["remaining_dollars"]) ?? limit.flatMap { limit in used.map { max(0, limit - $0) } }
-        guard let remaining else { return nil }
+        guard let remaining, limit.map({ remaining <= $0 }) ?? true else { return nil }
         let expiry = ClaudeUsageSnapshot.date(row["resets_at"])
         guard row["resets_at"] == nil || row["resets_at"] is NSNull || expiry != nil else { return nil }
         return .init(remaining: remaining, limit: limit, used: used, expiresAt: expiry,
@@ -63,19 +69,23 @@ struct ClaudeResetInventory: Equatable, Sendable {
         guard let row = value as? [String: Any], ClaudeValue.bool(row["eligible"]) == true,
               let grants = row["grants"] as? [Any], grants.count <= 200 else { return nil }
         var result: [Date?] = []
+        var hasValidGrant = false
         for value in grants {
-            guard let grant = value as? [String: Any], ClaudeValue.bool(grant["paused"]) == false,
+            guard let grant = value as? [String: Any], let paused = ClaudeValue.bool(grant["paused"]),
                   let left = ClaudeValue.number(grant["resets_left"]), left.rounded() == left, left <= 50 else { continue }
             if let total = grant["resets_total"], !(total is NSNull) {
                 guard let total = ClaudeValue.number(total), total.rounded() == total, total >= left else { continue }
             }
             let start = ClaudeUsageSnapshot.date(grant["starts_at"]), end = ClaudeUsageSnapshot.date(grant["ends_at"])
             guard grant["starts_at"] == nil || grant["starts_at"] is NSNull || start != nil,
-                  grant["ends_at"] == nil || grant["ends_at"] is NSNull || end != nil,
-                  start.map({ $0 <= now }) ?? true, end.map({ $0 > now }) ?? true else { continue }
+                  grant["ends_at"] == nil || grant["ends_at"] is NSNull || end != nil else { continue }
+            if let start, let end, start >= end { continue }
+            hasValidGrant = true
+            if paused || start.map({ $0 > now }) == true || end.map({ $0 <= now }) == true { continue }
             guard result.count + Int(left) <= 50 else { return nil }
             result.append(contentsOf: Array(repeating: end, count: Int(left)))
         }
+        guard grants.isEmpty || hasValidGrant else { return nil }
         return .init(expirations: result)
     }
 }

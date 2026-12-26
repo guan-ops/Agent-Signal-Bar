@@ -18,6 +18,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QDate>
 #include <QHash>
 #include <QList>
 #include <QPair>
@@ -51,12 +52,14 @@ struct Window {
     double usedPercent = 0;
     std::optional<qint64> resetsAtMs;
     std::optional<int> minutes;
+    bool hasReset(qint64 nowMs) const { return resetsAtMs && *resetsAtMs <= nowMs; }
 };
 
 struct Credit {
     QString title; // "Monthly credit limit" or "Credits"
     std::optional<double> used, limit, remaining, remainingPercent, balance;
     std::optional<qint64> resetsAtMs;
+    bool invalidReset = false; // malformed timestamps must not be treated as unlimited validity
 };
 
 struct ResetCredit {
@@ -66,6 +69,8 @@ struct ResetCredit {
 struct ResetCredits {
     int availableCount = 0;
     QList<ResetCredit> credits;
+    // A count-only response is distinct from a verified empty inventory.
+    bool missingDetails() const { return credits.isEmpty() && availableCount > 0; }
 };
 // Available, unexpired credits, soonest expiry first (no expiry last).
 QList<ResetCredit> availableResetCredits(const ResetCredits &credits, qint64 nowMs);
@@ -74,6 +79,8 @@ struct CodexUsage {
     QString plan, limitId, limitName;
     std::optional<Window> primary, secondary;
     std::optional<Credit> credits;
+    // The caller separately checks whether the account snapshot is still fresh.
+    std::optional<double> badgeCredits(qint64 nowMs) const;
 };
 // CodexUsageResponse + usageStatus: nullopt when it has neither windows nor credits.
 std::optional<CodexUsage> parseCodexUsage(const QByteArray &json);
@@ -119,11 +126,17 @@ struct ClaudeUsage {
     std::optional<double> prepaidBalance;
     QString prepaidCurrency = QStringLiteral("USD");
     std::optional<double> cloudLimit, cloudUsed, cloudRemaining; // iguana_necktie, USD
-    std::optional<int> resetsLeft;                               // cedar_ember grants
-    std::optional<qint64> renewsAtMs;                            // subscription_details
+    std::optional<qint64> cloudExpiresAtMs;
+    bool cloudLocked = false;
+    bool cloudAvailable(qint64 nowMs) const {
+        return cloudRemaining && !cloudLocked && (!cloudExpiresAtMs || *cloudExpiresAtMs > nowMs);
+    }
+    std::optional<ResetCredits> resetCredits; // eligible cedar_ember grants, with individual expiry
+    QDate renewsOn, endsOn; // date-only billing fields must not move across time zones
     QString email, organization, plan, source;
 };
-std::optional<ClaudeUsage> parseClaudeUsage(const QByteArray &json, bool allowEmpty = false);
+std::optional<ClaudeUsage> parseClaudeUsage(const QByteArray &json, bool allowEmpty = false,
+                                            std::optional<qint64> nowMs = std::nullopt);
 
 struct ClaudeResult {
     bool ok = false;

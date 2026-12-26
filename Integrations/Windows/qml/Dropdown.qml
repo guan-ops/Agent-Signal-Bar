@@ -13,6 +13,14 @@ Item {
     property int pickerWidth: 136
     signal activated(var value)
 
+    // Preference updates can rebuild the repeater during this call. Keep the
+    // handler on the picker, whose context survives deletion of the delegate.
+    function choose(newValue) {
+        popup.close()
+        if (key.length > 0) App.prefs[key] = newValue
+        activated(newValue)
+    }
+
     readonly property string currentLabel: {
         for (let i = 0; i < options.length; ++i) if (options[i].value === value) return options[i].label
         return options.length > 0 ? options[0].label : ""
@@ -93,14 +101,7 @@ Item {
                         radius: 5
                         color: option.hovered ? Theme.accent : "transparent"
                     }
-                    onClicked: {
-                        // Close first: a new language relabels the options, the Repeater rebuilds
-                        // them and destroys this one before a later close() could run.
-                        const value = option.modelData.value
-                        popup.close()
-                        if (root.key.length > 0) App.prefs[root.key] = value
-                        root.activated(value)
-                    }
+                    onClicked: root.choose(option.modelData.value)
                 }
             }
         }

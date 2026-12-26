@@ -3,6 +3,19 @@ import Foundation
 /// Directory layout informed by CodexBar's ClaudeConfigPaths/ClaudeDesktopProjectsLocator (MIT;
 /// see Resources/ClaudeSupport-LICENSE.txt). Only local session metadata is discovered here.
 enum ClaudeHistoryRoots {
+    /// Fixed parents also cover projects or desktop sessions created after launch.
+    /// Do not walk the desktop session tree on the main thread to set up a watcher.
+    static func watchDirectories(environment: [String: String] = ProcessInfo.processInfo.environment,
+                                 home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
+        if let configured = environment["CLAUDE_CONFIG_DIR"], !configured.isEmpty {
+            return [URL(fileURLWithPath: configured, isDirectory: true).appendingPathComponent("projects", isDirectory: true)]
+        }
+        return [".config/claude/projects", ".claude/projects",
+                "Library/Application Support/Claude/local-agent-mode-sessions",
+                "Library/Application Support/Claude/claude-code-sessions",
+                ".claude-swap-backup/sessions"].map { home.appendingPathComponent($0, isDirectory: true) }
+    }
+
     static func projects(environment: [String: String] = ProcessInfo.processInfo.environment,
                          home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
         // A profile path is one literal directory, including commas and spaces.

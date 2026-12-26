@@ -27,7 +27,42 @@ private enum CostUsageTimestampParser {
 
 extension CostUsageScanner {
     static func dateFromTimestamp(_ text: String) -> Date? {
-        CostUsageTimestampParser.parseISO(text)
+        self.commonUTCDate(text) ?? CostUsageTimestampParser.parseISO(text)
+    }
+
+    // The scanners encounter these two UTC forms on almost every line.
+    // Keep offsets, other precisions and unusual dates on the original formatter.
+    private static func commonUTCDate(_ text: String) -> Date? {
+        let count = text.utf8.count
+        guard count == 20 || count == 24 else { return nil }
+        let bytes = Array(text.utf8)
+        guard bytes.last == 90, bytes[4] == 45, bytes[7] == 45,
+              bytes[10] == 84, bytes[13] == 58, bytes[16] == 58,
+              let year = self.parse4(bytes, at: 0), year >= 1970,
+              let month = self.parse2(bytes, at: 5), (1...12).contains(month),
+              let day = self.parse2(bytes, at: 8), day > 0,
+              let hour = self.parse2(bytes, at: 11), hour < 24,
+              let minute = self.parse2(bytes, at: 14), minute < 60,
+              let second = self.parse2(bytes, at: 17), second < 60
+        else { return nil }
+
+        var milliseconds = 0
+        if count == 24 {
+            guard bytes[19] == 46, let first = self.parse2(bytes, at: 20),
+                  let last = self.parseDigit(bytes[22]) else { return nil }
+            milliseconds = first * 10 + last
+        }
+
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let monthLengths = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        guard day <= monthLengths[month - 1] else { return nil }
+        func leapDays(through year: Int) -> Int { year / 4 - year / 100 + year / 400 }
+        let daysBeforeYear = 365 * (year - 1970) + leapDays(through: year - 1) - leapDays(through: 1969)
+        let days = daysBeforeYear + monthLengths.prefix(month - 1).reduce(0, +) + day - 1
+        let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second
+        // Match ISO8601DateFormatter's Unix millisecond conversion exactly.
+        // Rounding via reference-date seconds can shift a scan cutoff by one ULP.
+        return Date(timeIntervalSince1970: Double(seconds * 1000 + milliseconds) / 1000)
     }
 
     static func dayKeyFromTimestamp(_ text: String) -> String? {
@@ -110,7 +145,7 @@ extension CostUsageScanner {
     }
 
     static func dayKeyFromParsedISO(_ text: String) -> String? {
-        guard let date = CostUsageTimestampParser.parseISO(text) else { return nil }
+        guard let date = self.dateFromTimestamp(text) else { return nil }
         return CostUsageDayRange.dayKey(from: date)
     }
 

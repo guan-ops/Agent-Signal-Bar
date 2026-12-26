@@ -65,9 +65,10 @@ struct ClaudeUsageSettingsView: View {
                     systemImage: "person.crop.circle.badge.plus", disabled: busy, action: signIn)
                 Menu {
                     if support.accounts.isEmpty { Text(model.text("暂无保存账户", "No saved accounts")) }
-                    ForEach(support.accounts, id: \.number) { account in
+                    ForEach(AccountSwitchOptions.claude(support, compact: false),
+                            id: \.account.number) { account, title in
                         Button { support.switchAccount(account.number) } label: {
-                            Label(support.accountLabel(account), systemImage: account.isActive ? "checkmark.circle.fill" : "person")
+                            Label(title, systemImage: account.isActive ? "checkmark.circle.fill" : "person")
                         }.disabled(!support.canSwitchAccount(account))
                     }
                 } label: { UsageControlSurface(model: model, title: model.text("切换", "Switch"), width: 65) }
@@ -85,7 +86,7 @@ struct ClaudeUsageSettingsView: View {
                 } label: { UsageControlSurface(model: model, systemImage: "ellipsis") }
                 .menuStyle(.borderlessButton).disabled(busy).help(model.text("更多账户操作", "More account actions"))
                 if support.isLoggingIn {
-                    Button(model.text("取消登录", "Cancel sign-in")) { support.cancelLogin() }
+                    Button(model.text("取消登录", "Cancel Sign-in")) { support.cancelLogin() }
                 }
             } details: {
                 connectionDetails
@@ -99,8 +100,8 @@ struct ClaudeUsageSettingsView: View {
                     }
                 }
             } messages: {
-                if let message = support.loginMessage { issue(localized(message), color: .secondary) }
-                if let message = support.switchIssue ?? support.swapIssue { issue(localized(message)) }
+                if let message = support.loginMessage { issue(model.localizedClaudeText(message), color: .secondary) }
+                if let message = support.switchIssue ?? support.swapIssue { issue(model.localizedClaudeText(message)) }
                 if support.credentialReadBlocked {
                     ClaudeCredentialChoiceButtons(model: model, support: support)
                 }
@@ -162,11 +163,11 @@ struct ClaudeUsageSettingsView: View {
                 Text(model.text("会话", "Session")).font(titleFont)
                 Spacer()
                 if let date = support.snapshot?.updatedAt {
-                    Text(model.text("更新 ", "Updated ") + date.formatted(date: .omitted, time: .shortened))
+                    Text(model.quotaUpdatedText(for: date))
                         .font(detailFont).foregroundStyle(.tertiary)
                 }
             }
-            if let message = support.quotaIssue { issue(localized(message)) }
+            if let message = support.quotaIssue { issue(model.localizedClaudeText(message)) }
             if let snapshot = support.snapshot {
                 Text(model.text("Claude 配额", "Claude quota")).fontWeight(.semibold)
                 Text([support.hidePersonalInfo ? nil : snapshot.email, snapshot.source].compactMap { $0 }.joined(separator: " · "))
@@ -177,12 +178,11 @@ struct ClaudeUsageSettingsView: View {
                 // Only show returned windows; an absent window is never zero usage.
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), alignment: .leading)], spacing: 8) {
                     ForEach(snapshot.windows) { window in
-                        UsageQuotaWindowTile(language: model.appLanguage,
-                            title: localized(window.title) + model.text(" · 剩余 ", " · Left ")
-                                + (100 - window.usedPercent).formatted(.number.precision(.fractionLength(0...1))) + "%",
-                            reset: window.resetsAt.map { model.text("重置 ", "Resets ") + model.localizedDateTimeString(for: $0) }
-                                ?? window.resetDescription ?? model.text("重置时间未提供", "Reset time unavailable"),
-                            remainingPercent: 100 - window.usedPercent)
+                        QuotaWindowTimeline(dates: [window.resetsAt]) { now in
+                            let row = model.claudeQuotaPresentation(window, now: now, detailed: true)
+                            UsageQuotaWindowTile(language: model.appLanguage, title: row.titleLine,
+                                                 reset: row.detail, remainingPercent: row.remainingPercent)
+                        }
                     }
                 }
             } else {
@@ -214,9 +214,9 @@ struct ClaudeUsageSettingsView: View {
                 ProgressView().progressViewStyle(.linear)
                     .accessibilityLabel(model.text("本地 Token 估算进度", "Local token estimation progress"))
             }
-            if let message = support.historyIssue { issue(localized(message)) }
+            if let message = support.historyIssue { issue(model.localizedClaudeText(message)) }
             if summary.month.incompleteRequests > 0 {
-                issue(model.text("有 \(summary.month.incompleteRequests) 个请求用量不完整；仅汇总已确认部分。", "\(summary.month.incompleteRequests) requests have incomplete usage; totals include confirmed records only."))
+                issue(model.formattedText("有 %1 个请求用量不完整；仅汇总已确认部分。", "%1 requests have incomplete usage; totals include confirmed records only.", String(summary.month.incompleteRequests)))
             }
             if summary.month.hasUnpricedUsage && summary.entries.contains(where: ClaudeHistorySummary.hasUnpricedUsage) {
                 issue(model.text("部分用量或费用未知；≥ 表示已确认的费用小计。", "Some usage or costs are unknown; ≥ marks the confirmed cost subtotal."))
@@ -242,7 +242,7 @@ struct ClaudeUsageSettingsView: View {
                             Text(tokenText(day.totalTokens))
                             Text(model.estimatedCostText(day.costUSD, partial: ClaudeHistorySummary.hasUnpricedUsage(day)))
                         }
-                        if let count = day.incompleteRequestCount, count > 0 { Text(model.text("用量不完整：\(count) 个请求", "Incomplete usage: \(count) requests")).foregroundStyle(.orange).font(detailFont) }
+                        if let count = day.incompleteRequestCount, count > 0 { Text(model.formattedText("用量不完整：%1 个请求", "Incomplete usage: %1 requests", String(count))).foregroundStyle(.orange).font(detailFont) }
                         ForEach(day.modelBreakdowns ?? [], id: \.modelName) { breakdown in
                             HStack {
                                 Text(breakdown.modelName).lineLimit(1).truncationMode(.middle)
@@ -262,12 +262,8 @@ struct ClaudeUsageSettingsView: View {
         UsageSettingsCard(content: content)
     }
     private func signIn() { if support.usageSource == .web { detailsBinding.wrappedValue = true } else { support.login() } }
-    private func localized(_ value: String) -> String {
-        let parts = value.components(separatedBy: " / ")
-        return parts.count == 2 ? model.text(parts[0], parts[1]) : value
-    }
     private func tokenText(_ total: Int?) -> String {
-        total.map { model.compactTokenCountText($0) + " token" } ?? model.text("暂无数据", "Unavailable")
+        total.map { model.compactTokenCountWithUnit($0) } ?? model.text("暂无数据", "Unavailable")
     }
     private func issue(_ value: String, color: Color = .orange) -> some View {
         Text(value).font(detailFont).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)

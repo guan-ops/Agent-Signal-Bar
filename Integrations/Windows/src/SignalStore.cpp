@@ -92,6 +92,7 @@ SignalStore::SignalStore(qint64 sessionTTLms, qint64 completedTTLms, int eventLi
     : m_sessionTTL(sessionTTLms), m_completedTTL(completedTTLms), m_eventLimit(eventLimit) {}
 
 void SignalStore::clear() {
+    m_stateReadFailed = false;
     m_aggregate.reset();
     m_updatedAt.reset();
     m_sessions.clear();
@@ -150,6 +151,7 @@ void SignalStore::compactEvents() {
 
 void SignalStore::appendEvent(const QString &sessionID, const QString &agent, const QString &signal,
                               const QString &event, qint64 updatedAt) {
+    m_stateReadFailed = false;
     // UUIDs, like the Swift store: the app and agent-signal.exe both append events.
     SignalEvent record{QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper(), sessionID, agent, signal, event,
                        updatedAt};
@@ -163,12 +165,16 @@ SignalSnapshot SignalStore::applySessionSignal(const QString &signal, const QStr
     if (eventDate > now + 60'000) return readSnapshot(now);
     QString sessionID = rawID;
     if (isolateSource && !agent.isEmpty()) {
-        const QString scoped = agent + ':' + rawID;
-        if ((m_sessions.contains(rawID) && m_sessions.value(rawID).agent != agent)
-            || (m_sessions.contains(scoped) && m_sessions.value(scoped).agent == agent)) {
-            sessionID = scoped;
-            while (m_sessions.contains(sessionID) && m_sessions.value(sessionID).agent != agent)
-                sessionID = agent + ':' + sessionID;
+        // A literal "agent:id" must never be mistaken for a generated alias.
+        auto owner = m_sessions.cbegin();
+        for (; owner != m_sessions.cend(); ++owner) {
+            const QString input = owner->originalSessionID.isEmpty() ? owner.key() : owner->originalSessionID;
+            if (owner->agent == agent && input == rawID) break;
+        }
+        if (owner != m_sessions.cend()) {
+            sessionID = owner.key();
+        } else {
+            while (m_sessions.contains(sessionID)) sessionID = agent + ':' + sessionID;
         }
     }
     const std::optional<SessionRecord> existingBeforePrune =
@@ -195,7 +201,21 @@ SignalSnapshot SignalStore::applySessionSignal(const QString &signal, const QStr
 
     const QString keptAgent = !agent.isEmpty() ? agent : (existingBeforePrune ? existingBeforePrune->agent : QString());
     auto record = [&](const QString &recordSignal) {
-        return SessionRecord{keptAgent, recordSignal, lastEvent, eventDate};
+        QString original;
+        if (isolateSource && sessionID != rawID) original = rawID;
+        else if (existingBeforePrune && keptAgent == existingBeforePrune->agent)
+            original = existingBeforePrune->originalSessionID;
+        return SessionRecord{keptAgent, recordSignal, lastEvent, eventDate, original};
+    };
+    auto lastTurnCompleted = [&]() {
+        if (existing) return displayState(existing->signal) == DisplayState::Completed;
+        for (auto it = m_events.crbegin(); it != m_events.crend(); ++it) {
+            if (it->sessionID == "manual" && it->event == "ManualSet") return false;
+            if (it->sessionID != sessionID || it->signal == "subagent_stop"
+                || it->signal == "session_end" || it->signal == "turn_end") continue;
+            return displayState(it->signal) == DisplayState::Completed;
+        }
+        return false;
     };
     auto clearToIdleIfEmpty = [&] {
         if (m_sessions.isEmpty() && !(m_aggregate && displayState(*m_aggregate) == DisplayState::Paused))
@@ -218,7 +238,7 @@ SignalSnapshot SignalStore::applySessionSignal(const QString &signal, const QStr
     } else if (signal == "done") {
         if (!m_sessions.contains(sessionID) || !preserveAgainstCompleted(m_sessions.value(sessionID).signal))
             m_sessions.insert(sessionID, record(signal));
-    } else if (signal == "subagent_stop" && existing && displayState(existing->signal) == DisplayState::Completed) {
+    } else if (signal == "subagent_stop" && lastTurnCompleted()) {
         // Claude Code sends SubagentStop about a second after Stop at the end of every turn (a
         // background helper finishing). A subagent ending never starts work, so the finished
         // session stays Done instead of showing Working for 30 s and then dropping to Idle.
@@ -268,6 +288,7 @@ SignalSnapshot SignalStore::setManualSignal(const QString &signal, qint64 now) {
 
 SignalStore SignalStore::staleDocument(qint64 now) {
     SignalStore store;
+    store.m_stateReadFailed = true;
     store.m_aggregate = QStringLiteral("stale");
     store.m_updatedAt = now;
     return store;
@@ -282,6 +303,7 @@ QJsonObject SignalStore::toJson() const {
         QJsonObject record{{"signal", it->signal}, {"updated_at", encodeDate(it->updatedAt)}};
         if (!it->agent.isEmpty()) record.insert("agent", it->agent);
         if (!it->lastEvent.isEmpty()) record.insert("last_event", it->lastEvent);
+        if (!it->originalSessionID.isEmpty()) record.insert("original_session_id", it->originalSessionID);
         sessions.insert(it.key(), record);
     }
     document.insert("sessions", sessions);
@@ -319,7 +341,8 @@ void SignalStore::loadJson(const QJsonObject &document, qint64 now) {
             const auto updated = decodeDate(r.value("updated_at"));
             if (!it.value().isObject() || !isRawSignal(signal) || !updated) return fail();
             m_sessions.insert(it.key(), SessionRecord{r.value("agent").toString(), signal,
-                                                      r.value("last_event").toString(), *updated});
+                                                      r.value("last_event").toString(), *updated,
+                                                      r.value("original_session_id").toString()});
         }
     }
     if (document.contains("events")) {
@@ -339,6 +362,9 @@ void SignalStore::loadJson(const QJsonObject &document, qint64 now) {
 
 SignalSnapshot SignalStore::snapshot() const {
     SignalSnapshot s;
+    s.stateReadFailed = m_stateReadFailed;
+    s.sessionTTLms = m_sessionTTL;
+    s.completedTTLms = m_completedTTL;
     s.updatedAt = m_updatedAt;
     for (auto it = m_sessions.cbegin(); it != m_sessions.cend(); ++it)
         s.sessions.append(SessionStatus{it.key(), it->signal, it->updatedAt, it->agent, it->lastEvent});

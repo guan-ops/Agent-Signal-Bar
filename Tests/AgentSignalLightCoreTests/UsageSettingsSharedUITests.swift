@@ -6,6 +6,27 @@ import AgentSignalLightCore
 
 @MainActor
 final class UsageSettingsSharedUITests: XCTestCase {
+    func testUsageLabelsAndLocalLogScopeInEveryLanguage() {
+        let labels = [
+            "Usage provider", "Refresh usage", "Usage source", "30-day token bar chart",
+            "Session list", "Cancel Sign-in", "Show Floating Signal",
+            "Cost display currency", "calculating…", "cost unavailable", "cost ",
+            "Previous snapshot · ", " · Monthly limit ", "Scanning local sessions; confirmed usage is retained.",
+            "Local Claude Code session logs including cached tokens, across accounts. Costs are estimates, not subscription charges."
+        ]
+        for language in AppLanguage.allCases where ![.system, .english, .zhHans].contains(language) {
+            for key in labels {
+                let value = language.localizedText("简体占位", key)
+                XCTAssertFalse(value.isEmpty)
+                XCTAssertNotEqual(value, "简体占位")
+                XCTAssertNotEqual(value, key, "Missing \(language) translation for \(key)")
+            }
+        }
+        XCTAssertEqual(AppLanguage.english.localizedText("用量", "Usage"), "Usage")
+        XCTAssertEqual(AppLanguage.zhHans.localizedText("用量", "Usage"), "用量")
+        XCTAssertEqual(AppLanguage.japanese.localizedText("通知", "Notification"), "通知")
+    }
+
     func testBothProvidersUseWorkingSharedDetailsAndCardGeometry() async throws {
         let root = URL(fileURLWithPath: "/private/tmp/usage-shared-ui-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -47,28 +68,58 @@ final class UsageSettingsSharedUITests: XCTestCase {
                 window.contentView = host; window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 window.makeKeyAndOrderFront(nil)
                 defer { window.orderOut(nil) }
-                try await Task.sleep(for: .milliseconds(650)); host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+                // The plan arrives independently of the token scan. Its extra line moves the
+                // details button, so measure and click only once the fixture has finished loading.
+                let collapsedHeight = try await settledHeight(host, failure: "Usage fixture did not settle before the first click") { height in
+                    guard height > 100 else { return false }
+                    switch provider {
+                    case .codex:
+                        return model.codexProviderPlanName == "Pro" && !model.isCodexProviderDetailsLoading
+                            && !model.isCodexRateLimitFetchInFlight && !model.isTokenActivityLoading
+                    case .claude:
+                        return support.snapshot?.plan != nil && !support.isRefreshing && !support.isHistoryScanning
+                    }
+                }
                 try capture(host, name: "\(provider.rawValue.lowercased())-\(dark ? "dark" : "light")")
-                for _ in 0..<200 where model.isTokenActivityLoading { try await Task.sleep(for: .milliseconds(10)) }
-                host.layoutSubtreeIfNeeded()
-                let collapsedHeight = documentHeight(host)
                 XCTAssertGreaterThan(collapsedHeight, 100)
                 // The shared row is at the same location in both full settings pages.
                 // Coordinates are in window points, from the inspected fixture captures. Aim well
                 // inside the row: an always-visible scroller narrows the content by about 17pt.
                 click(window, at: NSPoint(x: host.frame.width - 200, y: host.frame.height - 209))
-                try await Task.sleep(for: .milliseconds(350)); host.layoutSubtreeIfNeeded()
-                let expandedHeight = documentHeight(host)
+                let expandedHeight = try await settledHeight(host) { $0 > collapsedHeight + 50 }
                 XCTAssertGreaterThan(expandedHeight, collapsedHeight + 50, "\(provider) must expand the mounted details state")
                 try capture(host, name: "\(provider.rawValue.lowercased())-details-\(dark ? "dark" : "light")")
                 click(window, at: NSPoint(x: host.frame.width - 200, y: host.frame.height - 209))
-                try await Task.sleep(for: .milliseconds(350)); host.layoutSubtreeIfNeeded()
-                XCTAssertEqual(documentHeight(host), collapsedHeight, accuracy: 2, "The same row must collapse again")
+                let restoredHeight = try await settledHeight(host) { abs($0 - collapsedHeight) <= 2 }
+                XCTAssertEqual(restoredHeight, collapsedHeight, accuracy: 2, "The same row must collapse again")
                 window.orderOut(nil)
             }
 
         }
         support.resetIdentity()
+    }
+
+    // SwiftUI can deliver the first animation frame late when earlier windows are still draining.
+    // Wait for the requested geometry to stabilize after a single click, without retrying the action.
+    private func settledHeight(
+        _ host: NSView,
+        failure: String = "Usage details did not reach stable geometry after a single click",
+        matches: (CGFloat) -> Bool
+    ) async throws -> CGFloat {
+        let deadline = ContinuousClock.now + .seconds(4)
+        var lastHeight = documentHeight(host)
+        var stableFrames = 0
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(40))
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            let height = documentHeight(host)
+            stableFrames = matches(height) && abs(height - lastHeight) < 0.5 ? stableFrames + 1 : 0
+            if stableFrames >= 3 { return height }
+            lastHeight = height
+        }
+        XCTFail(failure)
+        return lastHeight
     }
 
     private func documentHeight(_ view: NSView) -> CGFloat {

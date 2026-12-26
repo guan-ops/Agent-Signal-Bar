@@ -1,3 +1,4 @@
+import AgentSignalLightCore
 import Foundation
 
 extension CostUsageScanner {
@@ -15,6 +16,22 @@ extension CostUsageScanner {
                 return self.decodeEscapedJSONByteString(from: bytes, in: parsed.range)
             }
             return String(bytes: bytes[parsed.range], encoding: .utf8)
+        }
+    }
+
+    private static let serviceTierField = Array("service_tier".utf8)
+
+    /// Keep a missing setting distinct from an explicit null or unknown tier.
+    static func codexServiceTier(
+        from bytes: UnsafeBufferPointer<UInt8>, in range: Range<Int>
+    ) -> CodexServiceTier? {
+        self.extractJSONByteField(serviceTierField, from: bytes, in: range, atDepth: 1) { index in
+            guard let field = self.parseJSONByteStringRange(in: bytes, index: &index, limit: range.upperBound)
+            else { return .standard }
+            let value = field.hasEscapes
+                ? self.decodeEscapedJSONByteString(from: bytes, in: field.range)
+                : String(bytes: bytes[field.range], encoding: .utf8)
+            return CodexServiceTier.reported(value) ?? .standard
         }
     }
 
@@ -144,17 +161,13 @@ extension CostUsageScanner {
         return nil
     }
 
-    private static func parseJSONByteInt(
+    static func parseJSONByteInt(
         in bytes: UnsafeBufferPointer<UInt8>,
         index: inout Int,
         limit: Int) -> Int?
     {
-        var sign = 1
-        if index < limit, bytes[index] == 0x2D { // -
-            sign = -1
-            index += 1
-        }
-
+        skipJSONByteWhitespace(in: bytes, index: &index, limit: limit)
+        let start = index
         var value = 0
         var sawDigit = false
         while index < limit {
@@ -169,7 +182,24 @@ extension CostUsageScanner {
             value = added.partialValue
             index += 1
         }
-        return sawDigit ? (sign == -1 ? -value : value) : nil
+        guard sawDigit else { return nil }
+        // Never treat an exponent or fraction as a complete integer prefix.
+        if index < limit, bytes[index] == 0x2E || bytes[index] == 0x45 || bytes[index] == 0x65 {
+            while index < limit, !isNumberTerminator(bytes[index]) { index += 1 }
+            guard let number = Double(String(decoding: bytes[start..<index], as: UTF8.self)),
+                  let exact = Int(exactly: number) else { return nil }
+            value = exact
+        }
+        guard index == limit || isNumberTerminator(bytes[index]), value <= AgentTokenUsage.maxExactJSONCount
+        else { return nil }
+        return value
+    }
+
+    private static func isNumberTerminator(_ byte: UInt8) -> Bool {
+        switch byte {
+        case 0x2C, 0x7D, 0x5D, 0x20, 0x09, 0x0A, 0x0D: return true
+        default: return false
+        }
     }
 
     private static func skipJSONByteWhitespace(

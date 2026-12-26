@@ -14,10 +14,13 @@ RowLayout {
 
     ColumnLayout {
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         spacing: 2
         AsbText {
             text: root.title
-            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            Layout.minimumWidth: 0
             Layout.fillWidth: true
         }
         AsbText {
@@ -25,7 +28,10 @@ RowLayout {
             text: root.subtitle
             caption: true
             secondary: true
-            wrapMode: Text.WordWrap
+            // State paths and account names can have no word boundaries.
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            Layout.minimumWidth: 0
             Layout.fillWidth: true
         }
     }
@@ -33,6 +39,7 @@ RowLayout {
     Row {
         id: trailingSlot
         Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
+        Layout.minimumWidth: implicitWidth
         spacing: Theme.s
     }
 }

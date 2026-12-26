@@ -71,6 +71,8 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
                         source: .manualCookie,
                         authFingerprint: credentials?.authFileFingerprint
                     )
+                } catch CodexRateLimitFetchError.credentialsChanged {
+                    throw CodexRateLimitFetchError.credentialsChanged
                 } catch {
                     try Task.checkCancellation()
                     let cookieError = error
@@ -98,6 +100,8 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
                             source: .browserCookie,
                             authFingerprint: credentials?.authFileFingerprint
                         )
+                    } catch CodexRateLimitFetchError.credentialsChanged {
+                        throw CodexRateLimitFetchError.credentialsChanged
                     } catch {
                         try Task.checkCancellation()
                         let cookieError = error
@@ -438,7 +442,8 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
             refreshToken: refreshToken,
             idToken: idToken,
             email: Self.email(fromIDToken: idToken),
-            accountID: Self.stringValue(in: tokens, snakeCaseKey: "account_id", camelCaseKey: "accountId"),
+            accountID: CodexAccountManager.oauthAccountID(
+                json: json, tokens: tokens, payload: idToken.flatMap(CodexAccountManager.jwtPayload)),
             lastRefresh: Self.parseLastRefresh(from: json["last_refresh"]),
             source: .oauth,
             authFileFingerprint: authFileFingerprint,
@@ -460,8 +465,12 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
     }
 
     func validateActiveAuthFingerprint(_ expectedAuthFingerprint: String?) throws {
-        guard let expectedAuthFingerprint else { return }
         let url = authFileURL()
+        // A cookie-only request also has an owner boundary: it started without a CLI login.
+        guard let expectedAuthFingerprint else {
+            if fileManager.fileExists(atPath: url.path) { throw CodexRateLimitFetchError.credentialsChanged }
+            return
+        }
         guard let data = try? Data(contentsOf: url),
               Self.fingerprint(data) == expectedAuthFingerprint
         else {
@@ -505,7 +514,8 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
                 do {
                     try credentialPersistence.persistRefreshedAuthData(
                         data,
-                        replacingAuthFingerprint: credentials.authFileFingerprint
+                        replacingAuthFingerprint: credentials.authFileFingerprint,
+                        previousAuthData: credentials.authFileData
                     )
                 } catch {
                     // Keep the pending copy so a later account switch can use
@@ -628,7 +638,9 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
             ?? response.rateLimit?.individualLimit
             ?? response.spendControl?.individualLimit
         let balance = response.credits?.balance.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
-        if var limitStatus = limit?.creditStatus(updatedAt: updatedAt) {
+        // A missing reset is supported. A supplied but unreadable one cannot prove
+        // the cap is current. Preserve any independently reported purchased balance.
+        if let limit, !limit.invalidReset, var limitStatus = limit.creditStatus(updatedAt: updatedAt) {
             limitStatus.balance = balance
             return limitStatus
         }
@@ -657,21 +669,7 @@ final class CodexRateLimitFetcher: @unchecked Sendable {
     }
 
     private static func email(fromIDToken token: String?) -> String? {
-        guard let token else { return nil }
-        let parts = token.split(separator: ".")
-        guard parts.count >= 2 else { return nil }
-        var payload = String(parts[1])
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let padding = payload.count % 4
-        if padding > 0 {
-            payload += String(repeating: "=", count: 4 - padding)
-        }
-        guard let data = Data(base64Encoded: payload),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            return nil
-        }
+        guard let token, let json = CodexAccountManager.jwtPayload(token) else { return nil }
 
         let auth = json["https://api.openai.com/auth"] as? [String: Any]
         for value in [json["email"], json["preferred_username"], auth?["email"]] {
@@ -1058,6 +1056,7 @@ struct CodexUsageResponse: Decodable, Sendable {
         let used: Double?
         let remainingPercent: Double?
         let resetsAt: Int?
+        let invalidReset: Bool
 
         enum CodingKeys: String, CodingKey {
             case limit
@@ -1074,18 +1073,23 @@ struct CodexUsageResponse: Decodable, Sendable {
             used = CodexUsageResponse.decodeFlexibleDouble(container, forKey: .used)
             remainingPercent = CodexUsageResponse.decodeFlexibleDouble(container, forKey: .remainingPercent)
                 ?? CodexUsageResponse.decodeFlexibleDouble(container, forKey: .remainingPercentSnake)
-            resetsAt = CodexUsageResponse.decodeFlexibleInt(container, forKey: .resetsAt)
-                ?? CodexUsageResponse.decodeFlexibleInt(container, forKey: .resetsAtSnake)
+            let hasCamel = container.contains(.resetsAt) && (try? container.decodeNil(forKey: .resetsAt)) == false
+            let key: CodingKeys = hasCamel ? .resetsAt : .resetsAtSnake
+            let supplied = container.contains(key) && (try? container.decodeNil(forKey: key)) == false
+            let seconds = CodexUsageResponse.decodeFlexibleInt(container, forKey: key)
+            resetsAt = seconds.flatMap { (1...253_402_300_799).contains($0) ? $0 : nil }
+            invalidReset = supplied && resetsAt == nil
         }
 
         func creditStatus(updatedAt: Date) -> CodexCreditStatus? {
             guard let limit, limit.isFinite, limit > 0,
-                  used?.isFinite != false, remainingPercent?.isFinite != false,
+                  used.map({ $0.isFinite && $0 >= 0 }) != false,
+                  remainingPercent.map({ (0...100).contains($0) }) != false,
                   used != nil || remainingPercent != nil else { return nil }
             let used: Double = if let used {
-                max(0, used)
+                used
             } else if let remainingPercent {
-                limit * max(0, min(100, 100 - remainingPercent)) / 100
+                limit * ((100 - remainingPercent) / 100)
             } else {
                 0
             }
@@ -1126,7 +1130,7 @@ struct CodexUsageResponse: Decodable, Sendable {
             return value
         }
         if let value = try? container.decodeIfPresent(Double.self, forKey: key) {
-            return Int(value)
+            return Int(exactly: value)
         }
         if let value = try? container.decodeIfPresent(String.self, forKey: key) {
             return Int(value.trimmingCharacters(in: .whitespacesAndNewlines))

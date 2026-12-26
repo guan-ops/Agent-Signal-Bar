@@ -3,7 +3,7 @@ QT += core gui testlib network
 CONFIG += c++20 console testcase
 CONFIG -= app_bundle
 TARGET = tst_codex
-SOURCES += tst_codex.cpp ../src/SignalModel.cpp ../src/CodexSessionParser.cpp ../src/CodexActivityMonitor.cpp \
+SOURCES += tst_codex.cpp ../src/ActivityText.cpp ../src/SignalModel.cpp ../src/CodexSessionParser.cpp ../src/CodexActivityMonitor.cpp \
     ../src/SignalStore.cpp ../src/ActivityDisplay.cpp ../src/SignalStateFile.cpp ../src/HookAdapters.cpp \
     ../src/ClaudeHookInstaller.cpp ../src/SoundFile.cpp ../src/LightScope.cpp ../src/PresenceMonitor.cpp \
     ../src/CliPath.cpp ../src/UsagePricing.cpp ../src/UsageScanner.cpp ../src/I18n.cpp ../src/Secrets.cpp ../src/CodexAccounts.cpp ../src/QuotaFetcher.cpp ../src/ClaudeUiMonitor.cpp \

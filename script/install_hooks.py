@@ -359,15 +359,24 @@ def hook_block(command: str, event: str, matcher: str) -> dict[str, Any]:
     }
 
 
+def same_command(value: Any, expected: str) -> bool:
+    if not isinstance(value, str) or not expected:
+        return False
+    try:
+        return shlex.split(value) == shlex.split(expected)
+    except ValueError:
+        return False
+
+
 def event_contains_command(blocks: list[Any], command: str) -> bool:
     for block in blocks:
-        if not isinstance(block, dict):
+        if not isinstance(block, dict) or block.get("matcher", "") not in ("", "*"):
             continue
         hooks = block.get("hooks", [])
         if not isinstance(hooks, list):
             continue
         for item in hooks:
-            if isinstance(item, dict) and item.get("command") == command:
+            if isinstance(item, dict) and item.get("type") == "command" and same_command(item.get("command"), command):
                 return True
     return False
 
@@ -410,6 +419,7 @@ def remove_stale_agent_signal_commands(
     current_command: str,
 ) -> tuple[list[Any], bool]:
     migrated = False
+    kept_current = False
     filtered_blocks: list[Any] = []
 
     for block in blocks:
@@ -425,9 +435,13 @@ def remove_stale_agent_signal_commands(
         filtered_hooks: list[Any] = []
         for item in hooks:
             command = item.get("command") if isinstance(item, dict) else None
-            if owned_hook(item, spec) and command != current_command:
-                migrated = True
-                continue
+            if owned_hook(item, spec):
+                if (not kept_current and same_command(command, current_command) and item.get("type") == "command"
+                        and block.get("matcher", "") in ("", "*")):
+                    kept_current = True
+                else:
+                    migrated = True
+                    continue
             filtered_hooks.append(item)
 
         if filtered_hooks:

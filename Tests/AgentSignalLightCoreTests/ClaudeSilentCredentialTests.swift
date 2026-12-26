@@ -97,6 +97,127 @@ final class ClaudeSilentCredentialTests: XCTestCase {
     }
 
     @MainActor
+    func testChangingCLIPathInvalidatesTheCachedQuotaAndRespectsBackgroundPolicy() async throws {
+        for background in [false, true] {
+            let suite = "claude-cli-path-\(UUID())", calls = SilentReadTrace()
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set("cli", forKey: "claude.providerSource")
+            defaults.set("/bin/echo", forKey: "claude.executablePath")
+            defaults.set(background, forKey: "claude.cliBackground")
+            let model = ClaudeSupportModel(defaults: defaults, readCredentials: { _ in
+                XCTFail("No credential consent"); throw ClaudeSupportError.loginRequired
+            }, historyLoader: { _ in .init(data: [], summary: nil) }, cliProbe: { binary, owner in
+                let replacement = binary.path == "/usr/bin/true"
+                calls.append(replacement)
+                return try ClaudeCLIUsageProbe.parse("Current session\n\(replacement ? 80 : 20)% used", owner: owner)
+            })
+            defer { model.resetIdentity() }
+            model.refresh(force: true)
+            try await wait(model)
+            XCTAssertEqual(model.snapshot?.windows.first?.usedPercent, 20)
+            model.claudePath = "/usr/bin/true"
+            try await wait(model)
+            if !background {
+                XCTAssertNil(model.snapshot)
+                XCTAssertEqual(calls.values, [false])
+                model.refresh(force: true)
+                try await wait(model)
+            }
+            XCTAssertEqual(calls.values, [false, true])
+            XCTAssertEqual(model.snapshot?.windows.first?.usedPercent, 80)
+            model.isMonitoringPaused = true
+            model.claudePath = "/bin/echo"
+            XCTAssertNil(model.snapshot)
+            XCTAssertFalse(model.isRefreshing)
+            XCTAssertEqual(calls.values, [false, true])
+            model.isMonitoringPaused = false
+            model.refresh()
+            try await wait(model)
+            XCTAssertEqual(calls.values, background ? [false, true, false] : [false, true])
+            XCTAssertEqual(model.snapshot?.windows.first?.usedPercent, background ? 20 : nil)
+        }
+    }
+
+    @MainActor
+    func testDisablingAutomaticCLIFallbackDiscardsAnInFlightResult() async throws {
+        let suite = "claude-cli-fallback-\(UUID())", calls = SilentReadTrace()
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("automatic", forKey: "claude.providerSource")
+        defaults.set("/bin/echo", forKey: "claude.executablePath")
+        defaults.set(true, forKey: "claude.cliFallback")
+        defaults.set(true, forKey: "claude.cliBackground")
+        let started = expectation(description: "First fallback started")
+        let returned = expectation(description: "Old probe returned even if cancelled")
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let model = ClaudeSupportModel(defaults: defaults, readCredentials: { _ in
+            XCTFail("No credential consent"); throw ClaudeSupportError.loginRequired
+        }, historyLoader: { _ in .init(data: [], summary: nil) }, cliProbe: { _, owner in
+            calls.append(true)
+            started.fulfill()
+            for await _ in gate.stream { break }
+            returned.fulfill()
+            return try ClaudeCLIUsageProbe.parse("Current session\n80% used", owner: owner)
+        })
+        defer { model.resetIdentity() }
+        model.refresh()
+        await fulfillment(of: [started], timeout: 2)
+        model.cliFallbackEnabled = false
+        gate.continuation.finish()
+        await fulfillment(of: [returned], timeout: 2)
+        try await wait(model)
+        XCTAssertNil(model.snapshot)
+        XCTAssertEqual(model.quotaIssue, ClaudeSupportModel.message(ClaudeSupportError.sourceDisabled))
+        XCTAssertEqual(calls.values.count, 1)
+        XCTAssertNotNil(model.historyUpdatedAt)
+    }
+
+    @MainActor
+    func testPausingDuringFailureCredentialCheckPreservesLastQuota() async throws {
+        let suite = "claude-pause-quota-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "claude.credentialConsent")
+        let reads = SilentReadTrace()
+        let usageRequests = SilentReadTrace()
+        let rechecking = expectation(description: "failed refresh rechecks credentials")
+        let readReturned = expectation(description: "cancelled credential read returns")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let service = ClaudeUsageService { request in
+            let isUsage = request.url!.lastPathComponent == "usage"
+            if isUsage { usageRequests.append(true) }
+            let status = isUsage && usageRequests.values.count > 1 ? 500 : 200
+            let body = isUsage ? #"{"five_hour":{"utilization":20}}"# : "{}"
+            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status,
+                                                     httpVersion: nil, headerFields: nil)!)
+        }
+        let model = ClaudeSupportModel(defaults: defaults, service: service, readCredentials: { allow in
+            reads.append(allow)
+            if reads.values.count == 5 {
+                rechecking.fulfill()
+                _ = release.wait(timeout: .now() + 3)
+                readReturned.fulfill()
+            }
+            return .init(accessToken: "fixture-pause", expiresAt: nil, plan: nil)
+        }, historyLoader: { _ in .init(data: [], summary: nil) })
+
+        model.refresh(force: true)
+        try await wait(model)
+        XCTAssertEqual(model.snapshot?.windows.first?.usedPercent, 20)
+        model.refresh(force: true)
+        await fulfillment(of: [rechecking], timeout: 2)
+        model.isMonitoringPaused = true
+        release.signal()
+        await fulfillment(of: [readReturned], timeout: 2)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(model.snapshot?.windows.first?.usedPercent, 20)
+        XCTAssertNil(model.quotaIssue)
+    }
+
+    @MainActor
     func testLoginCompletionDoesNotOpenASecondKeychainDialog() async throws {
         for source in [ClaudeUsageSource.oauth, .cli] {
             let suite = "claude-silent-login-\(UUID())", trace = SilentReadTrace()

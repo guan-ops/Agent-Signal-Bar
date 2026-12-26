@@ -55,6 +55,67 @@ struct CodexTokenActivityDay: Codable, Identifiable, Equatable, Sendable {
         self.modelPriorityUnpricedTokenTotals = modelPriorityUnpricedTokenTotals
     }
 
+    /// Combine the same model across rows without losing known subtotals,
+    /// missing prices, or the distinction between standard and priority use.
+    init(day: Date, totalTokens: Int, estimatedCostUSD: Double?,
+         breakdowns: [CostUsageDailyReport.ModelBreakdown], partial: Bool) {
+        var modelTokenTotals: [String: Int] = [:]
+        var modelCostTotals: [String: Double] = [:]
+        var modelStandardTokenTotals: [String: Int] = [:]
+        var modelPriorityTokenTotals: [String: Int] = [:]
+        var modelStandardCostTotals: [String: Double] = [:]
+        var modelPriorityCostTotals: [String: Double] = [:]
+        var modelUnpricedTokens: [String: Int] = [:]
+        var modelStandardUnpricedTokens: [String: Int] = [:]
+        var modelPriorityUnpricedTokens: [String: Int] = [:]
+
+        for breakdown in breakdowns {
+            if let tokens = breakdown.standardUnpricedTokens ?? (breakdown.standardCostUSD == nil ? breakdown.standardTokens : nil), tokens > 0 {
+                modelStandardUnpricedTokens[breakdown.modelName, default: 0] += tokens
+            }
+            if let tokens = breakdown.priorityUnpricedTokens ?? (breakdown.priorityCostUSD == nil ? breakdown.priorityTokens : nil), tokens > 0 {
+                modelPriorityUnpricedTokens[breakdown.modelName, default: 0] += tokens
+            }
+            if breakdown.hasUnpricedUsage || (breakdown.incompleteRequestCount ?? 0) > 0 {
+                modelUnpricedTokens[breakdown.modelName, default: 0] += max(breakdown.unpricedTokens ?? breakdown.totalTokens ?? 0, 1)
+            }
+            if let tokens = breakdown.totalTokens, tokens > 0 {
+                modelTokenTotals[breakdown.modelName, default: 0] += tokens
+            }
+            if let cost = breakdown.costUSD, cost > 0 {
+                modelCostTotals[breakdown.modelName, default: 0] += cost
+            }
+            if let tokens = breakdown.standardTokens, tokens > 0 {
+                modelStandardTokenTotals[breakdown.modelName, default: 0] += tokens
+            }
+            if let tokens = breakdown.priorityTokens, tokens > 0 {
+                modelPriorityTokenTotals[breakdown.modelName, default: 0] += tokens
+            }
+            if let cost = breakdown.standardCostUSD, cost > 0 {
+                modelStandardCostTotals[breakdown.modelName, default: 0] += cost
+            }
+            if let cost = breakdown.priorityCostUSD, cost > 0 {
+                modelPriorityCostTotals[breakdown.modelName, default: 0] += cost
+            }
+        }
+
+        self.init(
+            day: day,
+            totalTokens: totalTokens,
+            estimatedCostUSD: estimatedCostUSD,
+            modelTokenTotals: modelTokenTotals,
+            modelEstimatedCostTotals: modelCostTotals,
+            modelStandardTokenTotals: modelStandardTokenTotals,
+            modelPriorityTokenTotals: modelPriorityTokenTotals,
+            modelStandardEstimatedCostTotals: modelStandardCostTotals,
+            modelPriorityEstimatedCostTotals: modelPriorityCostTotals,
+            hasUnpricedUsage: partial || !modelUnpricedTokens.isEmpty,
+            modelUnpricedTokenTotals: modelUnpricedTokens,
+            modelStandardUnpricedTokenTotals: modelStandardUnpricedTokens,
+            modelPriorityUnpricedTokenTotals: modelPriorityUnpricedTokens
+        )
+    }
+
     var id: TimeInterval {
         day.timeIntervalSince1970
     }
@@ -123,6 +184,7 @@ struct CodexTokenActivityScanResult: Equatable, Sendable {
     let warningDescription: String?
     let excludedSourceIDs: Set<String>
     let excludedSessionIDs: Set<String>
+    let incompleteSessionIDs: Set<String>
 
     init(
         days: [CodexTokenActivityDay],
@@ -133,6 +195,7 @@ struct CodexTokenActivityScanResult: Equatable, Sendable {
         warningDescription: String? = nil,
         excludedSourceIDs: Set<String> = [],
         excludedSessionIDs: Set<String> = [],
+        incompleteSessionIDs: Set<String> = [],
         details: CodexUsageDetails? = nil
     ) {
         self.days = days
@@ -144,6 +207,7 @@ struct CodexTokenActivityScanResult: Equatable, Sendable {
         self.warningDescription = warningDescription
         self.excludedSourceIDs = excludedSourceIDs
         self.excludedSessionIDs = excludedSessionIDs
+        self.incompleteSessionIDs = incompleteSessionIDs
     }
 
     static func failure(days: [CodexTokenActivityDay], error: Error) -> Self {
@@ -164,6 +228,8 @@ struct CodexTokenActivityScanResult: Equatable, Sendable {
 }
 
 protocol CodexTokenActivityScanning: Sendable {
+    var historyWatchDirectories: [URL] { get }
+
     func scanDailyActivityResult(now: Date, days: Int,
         scanProgress: @escaping @Sendable (TokenScanProgress) -> Void) -> CodexTokenActivityScanResult
 
@@ -187,6 +253,9 @@ protocol CodexTokenActivityScanning: Sendable {
 }
 
 extension CodexTokenActivityScanning {
+    // Custom scanners need not read any of the user's on-disk history.
+    var historyWatchDirectories: [URL] { [] }
+
     func scanDailyActivityResult(now: Date, days: Int,
         scanProgress: @escaping @Sendable (TokenScanProgress) -> Void) -> CodexTokenActivityScanResult {
         scanProgress(.init(phase: .discovering))
@@ -212,7 +281,7 @@ extension CodexTokenActivityScanning {
 final class CodexTokenActivityScanner: CodexTokenActivityScanning, @unchecked Sendable {
     private typealias ModelContext = (lineNumber: Int, model: String, turnID: String?)
 
-    static let currentCacheVersion = 27
+    static let currentCacheVersion = 29
 
     private static let newlineNeedle = Data([0x0A])
     private static let tokenCountNeedle = Data("token_count".utf8)
@@ -232,6 +301,12 @@ final class CodexTokenActivityScanner: CodexTokenActivityScanning, @unchecked Se
     private let usesAgentSignalCostUsageScanner: Bool
     private let priorityDatabaseURL: URL?
     private let costUsageScanCheckpoint = CostUsageScanner.CodexScanCheckpoint()
+
+    var historyWatchDirectories: [URL] {
+        // Unlike the activity light, the cost report also includes archives
+        // and, when the cost scanner is in use, local Pi sessions.
+        sessionRootURLs + (usesAgentSignalCostUsageScanner ? [PiSessionCostScanner.defaultPiSessionsRoot()] : [])
+    }
 
     init(
         sessionRootURLs: [URL]? = nil,
@@ -299,6 +374,11 @@ final class CodexTokenActivityScanner: CodexTokenActivityScanning, @unchecked Se
             let activity = codexTokenActivityDays(from: report)
             let cache = try CostUsageCacheIO.loadRequired(provider: .codex, cacheRoot: costUsageCacheRoot)
             let watermarks = try agentSignalCostUsageScanWatermarks(through: now, committedCache: cache)
+            let unfinished = cache.codexUnfinishedFiles ?? [:]
+            let unverified = unfinished.filter { !$0.value.verifiedPrefix }
+            let excludedSessions = Set(report.warnings.map(\.sessionID)).union(unverified.values.map(\.sessionID))
+            let excludedFiles = report.warnings.flatMap(\.sourcePaths) + Array(unverified.keys)
+            let incomplete = excludedSessions.union(unfinished.values.map(\.sessionID))
             let details = CodexUsageDetails.build(cache: cache, now: now,
                 modelsDevCatalog: CostUsagePricing.modelsDevCatalog(cacheRoot: costUsageCacheRoot)
                     ?? ModelsDevCatalog(providers: [:]))
@@ -306,10 +386,11 @@ final class CodexTokenActivityScanner: CodexTokenActivityScanning, @unchecked Se
             return CodexTokenActivityScanResult(
                 days: activity,
                 watermarks: watermarks,
-                warningDescription: report.warnings.isEmpty ? nil
-                    : "Excluded \(report.warnings.count) ambiguous session group(s).",
-                excludedSourceIDs: Set(report.warnings.flatMap(\.sourcePaths).map(Self.canonicalTokenSourceID)),
-                excludedSessionIDs: Set(report.warnings.map(\.sessionID)),
+                warningDescription: incomplete.isEmpty ? nil
+                    : "\(incomplete.count) incomplete or ambiguous session(s).",
+                excludedSourceIDs: Set(excludedFiles.map(Self.canonicalTokenSourceID)),
+                excludedSessionIDs: excludedSessions,
+                incompleteSessionIDs: incomplete,
                 details: details
             )
         } catch {
@@ -614,6 +695,7 @@ final class CodexTokenActivityScanner: CodexTokenActivityScanning, @unchecked Se
         let range = agentSignalCostUsageDateRange(now: now, days: days)
         var options = agentSignalCostUsageOptions(forceRefresh: true)
         options.codexScanProgress = scanProgress
+        options.allowUnfinishedCodexFiles = true
         let codexReport = try CostUsageScanner.loadDailyReportCancellable(
             provider: .codex,
             since: range.since,
@@ -692,7 +774,14 @@ final class CodexTokenActivityScanner: CodexTokenActivityScanning, @unchecked Se
             cacheRoot: options.cacheRoot
         )
         try CostUsageScanner.validateCodexPaginatedSnapshots(cache: cache, checkCancellation: nil)
-        let effectiveCache = CostUsageScanner.cacheIncludingCodexPaginatedHistory(cache)
+        var effectiveCache = CostUsageScanner.cacheIncludingCodexPaginatedHistory(cache)
+        // The retained row came from a prior generation. Neither its old
+        // frontier nor a duplicate alias is proof of the current live tail.
+        if let unfinished = cache.codexUnfinishedFiles {
+            for (path, info) in unfinished where !info.verifiedPrefix {
+                effectiveCache.files.removeValue(forKey: path)
+            }
+        }
         return try agentSignalCostUsageScanWatermarksFromCache(effectiveCache, through: through)
     }
 
@@ -1054,61 +1143,9 @@ final class CodexTokenActivityScanner: CodexTokenActivityScanning, @unchecked Se
     private func codexTokenActivityDays(from report: CostUsageDailyReport) -> [CodexTokenActivityDay] {
         report.data.compactMap { entry in
             guard let date = CostUsageDateParser.parse(entry.date) else { return nil }
-            var modelTokenTotals: [String: Int] = [:]
-            var modelCostTotals: [String: Double] = [:]
-            var modelStandardTokenTotals: [String: Int] = [:]
-            var modelPriorityTokenTotals: [String: Int] = [:]
-            var modelStandardCostTotals: [String: Double] = [:]
-            var modelPriorityCostTotals: [String: Double] = [:]
-            var modelUnpricedTokens: [String: Int] = [:]
-            var modelStandardUnpricedTokens: [String: Int] = [:]
-            var modelPriorityUnpricedTokens: [String: Int] = [:]
-
-            for breakdown in entry.modelBreakdowns ?? [] {
-                if let tokens = breakdown.standardUnpricedTokens, tokens > 0 {
-                    modelStandardUnpricedTokens[breakdown.modelName, default: 0] += tokens
-                }
-                if let tokens = breakdown.priorityUnpricedTokens, tokens > 0 {
-                    modelPriorityUnpricedTokens[breakdown.modelName, default: 0] += tokens
-                }
-                if breakdown.hasUnpricedUsage {
-                    modelUnpricedTokens[breakdown.modelName, default: 0] += max(breakdown.unpricedTokens ?? breakdown.totalTokens ?? 0, 1)
-                }
-                if let tokens = breakdown.totalTokens, tokens > 0 {
-                    modelTokenTotals[breakdown.modelName, default: 0] += tokens
-                }
-                if let cost = breakdown.costUSD, cost > 0 {
-                    modelCostTotals[breakdown.modelName, default: 0] += cost
-                }
-                if let tokens = breakdown.standardTokens, tokens > 0 {
-                    modelStandardTokenTotals[breakdown.modelName, default: 0] += tokens
-                }
-                if let tokens = breakdown.priorityTokens, tokens > 0 {
-                    modelPriorityTokenTotals[breakdown.modelName, default: 0] += tokens
-                }
-                if let cost = breakdown.standardCostUSD, cost > 0 {
-                    modelStandardCostTotals[breakdown.modelName, default: 0] += cost
-                }
-                if let cost = breakdown.priorityCostUSD, cost > 0 {
-                    modelPriorityCostTotals[breakdown.modelName, default: 0] += cost
-                }
-            }
-
-            return CodexTokenActivityDay(
-                day: calendar.startOfDay(for: date),
-                totalTokens: max(entry.totalTokens ?? 0, 0),
-                estimatedCostUSD: entry.costUSD,
-                modelTokenTotals: modelTokenTotals,
-                modelEstimatedCostTotals: modelCostTotals,
-                modelStandardTokenTotals: modelStandardTokenTotals,
-                modelPriorityTokenTotals: modelPriorityTokenTotals,
-                modelStandardEstimatedCostTotals: modelStandardCostTotals,
-                modelPriorityEstimatedCostTotals: modelPriorityCostTotals,
-                hasUnpricedUsage: !modelUnpricedTokens.isEmpty,
-                modelUnpricedTokenTotals: modelUnpricedTokens,
-                modelStandardUnpricedTokenTotals: modelStandardUnpricedTokens,
-                modelPriorityUnpricedTokenTotals: modelPriorityUnpricedTokens
-            )
+            return CodexTokenActivityDay(day: calendar.startOfDay(for: date),
+                totalTokens: max(entry.totalTokens ?? 0, 0), estimatedCostUSD: entry.costUSD,
+                breakdowns: entry.modelBreakdowns ?? [], partial: entry.hasUnpricedUsage)
         }
         .sorted { $0.day < $1.day }
     }
@@ -2515,7 +2552,7 @@ final class CodexTokenActivityScanner: CodexTokenActivityScanning, @unchecked Se
         guard let value else {
             return nil
         }
-        return CodexTokenActivityTimestampParser.parseISO(value)
+        return CostUsageScanner.dateFromTimestamp(value)
     }
 }
 
@@ -3029,116 +3066,5 @@ struct TokenTotals: Codable {
             reasoningOutputTokens: min(lhs.reasoningOutputTokens, rhs.reasoningOutputTokens),
             totalTokens: min(lhs.effectiveTotalTokens, rhs.effectiveTotalTokens)
         )
-    }
-}
-
-private final class CodexTokenActivityISO8601FormatterBox: @unchecked Sendable {
-    let lock = NSLock()
-    let withFractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-    let plain: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
-}
-
-private enum CodexTokenActivityTimestampParser {
-    static let box = CodexTokenActivityISO8601FormatterBox()
-
-    static func parseISO(_ text: String) -> Date? {
-        if let date = parseCommonUTC(text) {
-            return date
-        }
-
-        box.lock.lock()
-        defer { box.lock.unlock() }
-        return box.withFractional.date(from: text) ?? box.plain.date(from: text)
-    }
-
-    private static func parseCommonUTC(_ text: String) -> Date? {
-        let bytes = Array(text.utf8)
-        guard bytes.count >= 20,
-              bytes[4] == 0x2D,
-              bytes[7] == 0x2D,
-              bytes[10] == 0x54,
-              bytes[13] == 0x3A,
-              bytes[16] == 0x3A
-        else {
-            return nil
-        }
-
-        let timezoneStart: Int
-        if bytes[19] == 0x5A {
-            timezoneStart = 19
-        } else if bytes[19] == 0x2E {
-            var cursor = 20
-            while cursor < bytes.count,
-                  bytes[cursor] >= 0x30,
-                  bytes[cursor] <= 0x39 {
-                cursor += 1
-            }
-            timezoneStart = cursor
-        } else {
-            return nil
-        }
-
-        guard timezoneStart < bytes.count,
-              bytes[timezoneStart] == 0x5A,
-              let year = integer(bytes, 0, 4),
-              let month = integer(bytes, 5, 2),
-              let day = integer(bytes, 8, 2),
-              let hour = integer(bytes, 11, 2),
-              let minute = integer(bytes, 14, 2),
-              let second = integer(bytes, 17, 2),
-              month >= 1,
-              month <= 12,
-              day >= 1,
-              day <= 31,
-              hour < 24,
-              minute < 60,
-              second < 61
-        else {
-            return nil
-        }
-
-        let days = daysFromCivil(year: year, month: month, day: day)
-        let wholeSeconds = days * 86_400 + hour * 3_600 + minute * 60 + second
-        return Date(timeIntervalSince1970: TimeInterval(wholeSeconds))
-    }
-
-    private static func integer(_ bytes: [UInt8], _ start: Int, _ count: Int) -> Int? {
-        guard start >= 0,
-              count > 0,
-              start + count <= bytes.count
-        else {
-            return nil
-        }
-
-        var value = 0
-        for index in start..<(start + count) {
-            let byte = bytes[index]
-            guard byte >= 0x30,
-                  byte <= 0x39
-            else {
-                return nil
-            }
-            value = value * 10 + Int(byte - 0x30)
-        }
-        return value
-    }
-
-    private static func daysFromCivil(year: Int, month: Int, day: Int) -> Int {
-        var adjustedYear = year
-        adjustedYear -= month <= 2 ? 1 : 0
-        let era = (adjustedYear >= 0 ? adjustedYear : adjustedYear - 399) / 400
-        let yearOfEra = adjustedYear - era * 400
-        let monthPrime = month + (month > 2 ? -3 : 9)
-        let dayOfYear = (153 * monthPrime + 2) / 5 + day - 1
-        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
-        return era * 146_097 + dayOfEra - 719_468
     }
 }

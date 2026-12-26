@@ -15,6 +15,39 @@ final class UsageMenuNavigation: ObservableObject {
     }
 }
 
+/// Use only the display label, including any privacy filtering already applied by the provider.
+enum AccountSwitchOptions {
+    static func codex(_ accounts: [CodexAccountProfile], compact: Bool = true)
+        -> [(account: CodexAccountProfile, title: String)] {
+        // The menu is ordered by recent use. Keep numbers stable across switches.
+        lazy var creationOrder = accounts.sorted {
+            $0.createdAt == $1.createdAt ? $0.id.uuidString < $1.id.uuidString : $0.createdAt < $1.createdAt
+        }
+        return options(accounts, compact: compact, label: \.displayName) { account in
+            (creationOrder.firstIndex { $0.id == account.id } ?? 0) + 1
+        }
+    }
+
+    @MainActor
+    static func claude(_ support: ClaudeSupportModel, compact: Bool = true)
+        -> [(account: ClaudeSwapAccountRow, title: String)] {
+        options(support.accounts, compact: compact, label: support.accountLabel, number: \.number)
+    }
+
+    private static func options<Account>(_ accounts: [Account], compact: Bool,
+                                         label: (Account) -> String, number: (Account) -> Int)
+        -> [(account: Account, title: String)] {
+        let labels = accounts.map(label)
+        // Number every option in an ambiguous menu, so a user label such as "#2 · Home"
+        // cannot collide with the number added to another option.
+        let numbered = Set(labels.map(ClaudeAccountPresentation.menuLabel)).count < labels.count
+        return zip(accounts, labels).map { account, label in
+            let title = numbered ? "#\(number(account)) · \(label)" : label
+            return (account, compact ? ClaudeAccountPresentation.menuLabel(title) : title)
+        }
+    }
+}
+
 /// Shared by the native menu and detailed popover. All values keep their original source scope.
 struct MenuUsageSummaryView: View {
     @ObservedObject var model: MenuBarStatusModel
@@ -49,15 +82,15 @@ struct MenuUsageSummaryView: View {
             let group = NSMenuItem(title: provider.rawValue, action: nil, keyEquivalent: "")
             let accounts = NSMenu(); accounts.autoenablesItems = false
             if provider == .codex {
-                for account in model.codexSavedAccounts {
-                    let item = UsageActionMenuItem(title: String(account.displayName.prefix(30))) { model.switchCodexAccount(account) }
+                for (account, title) in AccountSwitchOptions.codex(model.codexSavedAccounts) {
+                    let item = UsageActionMenuItem(title: title) { model.switchCodexAccount(account) }
                     item.state = model.isActiveCodexAccount(account) ? .on : .off
                     item.isEnabled = !model.isActiveCodexAccount(account) && !model.isCodexAccountActionRunning
                     accounts.addItem(item)
                 }
             } else {
-                for account in claude.accounts {
-                    let item = UsageActionMenuItem(title: ClaudeAccountPresentation.menuLabel(claude.accountLabel(account))) { claude.switchAccount(account.number) }
+                for (account, title) in AccountSwitchOptions.claude(claude) {
+                    let item = UsageActionMenuItem(title: title) { claude.switchAccount(account.number) }
                     item.state = account.isActive ? .on : .off
                     item.isEnabled = claude.canSwitchAccount(account)
                     accounts.addItem(item)
@@ -71,6 +104,18 @@ struct MenuUsageSummaryView: View {
     }
 
     private var isClaude: Bool { navigation.provider == .claude }
+    private var providerSelection: Binding<UsageMenuNavigation.Provider> {
+        Binding(get: { navigation.provider }, set: { selection in
+            // AppKit can send the segmented control's action during SwiftUI layout.
+            // Publish after that update, including when NSMenu is tracking.
+            let navigation = navigation
+            RunLoop.main.perform(inModes: [.default, .eventTracking]) {
+                MainActor.assumeIsolated {
+                    if navigation.provider != selection { navigation.provider = selection }
+                }
+            }
+        })
+    }
     private var isRefreshing: Bool {
         isClaude ? claude.isRefreshing || claude.accountActionInProgress
             : model.isTokenActivityLoading || model.isCodexAccountActionRunning || model.isCodexRateLimitFetchInFlight
@@ -79,11 +124,11 @@ struct MenuUsageSummaryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: ASB.Space.m) {
             HStack(spacing: ASB.Space.s) {
-                Picker(model.text("用量平台", "Usage provider"), selection: $navigation.provider) {
+                Picker(model.text("用量平台", "Usage provider"), selection: providerSelection) {
                     ForEach(UsageMenuNavigation.Provider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
                 Button { refresh(force: true) } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.borderless).disabled(isRefreshing)
+                    .buttonStyle(.borderless).disabled(isRefreshing || model.isMonitoringPaused)
                     .help(model.text("刷新用量", "Refresh usage"))
                     .accessibilityLabel(model.text("刷新用量", "Refresh usage"))
             }
@@ -119,6 +164,9 @@ struct MenuUsageSummaryView: View {
                 if !Task.isCancelled { refresh(force: false) }
             }
         }
+        .onChange(of: model.isMonitoringPaused) { _, paused in
+            if !paused { refresh(force: false) }
+        }
     }
 
     private var account: some View {
@@ -137,13 +185,13 @@ struct MenuUsageSummaryView: View {
             if !nativeMenu {
             Menu {
                 if isClaude {
-                    ForEach(claude.accounts, id: \.number) { account in
-                        Button(ClaudeAccountPresentation.menuLabel(claude.accountLabel(account))) { claude.switchAccount(account.number) }
+                    ForEach(AccountSwitchOptions.claude(claude), id: \.account.number) { account, title in
+                        Button(title) { claude.switchAccount(account.number) }
                             .disabled(!claude.canSwitchAccount(account))
                     }
                 } else {
-                    ForEach(model.codexSavedAccounts) { account in
-                        Button(shortTitle(account.displayName)) { model.switchCodexAccount(account) }
+                    ForEach(AccountSwitchOptions.codex(model.codexSavedAccounts), id: \.account.id) { account, title in
+                        Button(title) { model.switchCodexAccount(account) }
                             .disabled(model.isActiveCodexAccount(account) || model.isCodexAccountActionRunning)
                     }
                 }
@@ -158,18 +206,19 @@ struct MenuUsageSummaryView: View {
 
     @ViewBuilder private var quota: some View {
         if isClaude {
-            if let issue = claude.quotaIssue ?? claude.switchIssue ?? claude.swapIssue { issueText(localized(issue)) }
+            if let issue = claude.quotaIssue ?? claude.switchIssue ?? claude.swapIssue { issueText(model.localizedClaudeText(issue)) }
             if let snapshot = claude.snapshot {
                 captureCaption(context: snapshot.source, updated: model.quotaUpdatedText(for: snapshot.updatedAt))
                 if claude.quotaIssue != nil || !snapshot.isFresh(at: Date()) { issueText(model.text("上次读取结果", "Previous snapshot")) }
                 ForEach(snapshot.windows.prefix(2)) { window in
-                    ASBQuotaLine(title: model.claudeQuotaWindowTitle(window),
-                                 valueText: model.quotaRemainingText(100 - window.usedPercent),
-                                 remainingPercent: 100 - window.usedPercent,
-                                 detail: model.claudeQuotaResetText(window), compact: true)
+                    QuotaWindowTimeline(dates: [window.resetsAt]) { now in
+                        let row = model.claudeQuotaPresentation(window, now: now)
+                        ASBQuotaLine(title: row.title, valueText: row.valueText, remainingPercent: row.remainingPercent,
+                                     detail: row.detail, compact: true)
+                    }
                 }
                 if snapshot.windows.count > 2 {
-                    Text(model.text("另有 \(snapshot.windows.count - 2) 个额度窗口，详见用量设置。", "\(snapshot.windows.count - 2) more quota windows in Usage settings."))
+                    Text(model.formattedText("另有 %1 个额度窗口，详见用量设置。", "%1 more quota windows in Usage settings.", String(snapshot.windows.count - 2)))
                         .font(ASB.Typeface.caption).foregroundStyle(.secondary)
                 }
                 ClaudeCompactBalancesView(model: model, support: claude)
@@ -187,10 +236,11 @@ struct MenuUsageSummaryView: View {
                     .help([identity.title, identity.context, identity.limitID].compactMap { $0 }.joined(separator: " · "))
                 ForEach(model.quotaBadgeWindows(for: quota), id: \.self) { slot in
                     let window = model.quotaWindow(for: slot, quota: quota)
-                    ASBQuotaLine(title: model.quotaWindowTitle(for: slot, quota: quota),
-                                 valueText: model.quotaRemainingText(window?.remainingPercent),
-                                 remainingPercent: window?.remainingPercent,
-                                 detail: model.quotaResetText(for: window, badgeWindow: slot), compact: true)
+                    QuotaWindowTimeline(dates: [window?.resetsAt]) { now in
+                        let row = model.quotaWindowPresentation(for: slot, quota: quota, now: now)
+                        ASBQuotaLine(title: row.title, valueText: row.valueText, remainingPercent: row.remainingPercent,
+                                     detail: row.detail, compact: true)
+                    }
                 }
             } else { Text(model.text("暂无已验证配额", "No verified quota")).foregroundStyle(.secondary) }
             if model.recentLocalQuotaObservation() != nil {
@@ -200,12 +250,7 @@ struct MenuUsageSummaryView: View {
             if model.isCodexAccountMessageError, let issue = model.codexAccountMessage { issueText(issue) }
             CodexCreditsSummaryView(model: model)
             if let credits = model.codexResetCreditsPresentation() {
-                HStack {
-                    Text(credits.title + " · " + credits.availableText)
-                    Spacer(minLength: 4)
-                    Label(credits.expirySummaryText, systemImage: "clock")
-                        .lineLimit(1).minimumScaleFactor(0.7)
-                }.font(ASB.Typeface.caption).foregroundStyle(.secondary).help(credits.helpText)
+                CodexResetCreditsLine(credits: credits, compact: true)
             }
         }
     }
@@ -247,7 +292,7 @@ struct MenuUsageSummaryView: View {
                     .accessibilityLabel(model.text("本地 Token 估算进度", "Local token estimation progress"))
             }
             if isClaude {
-                if let issue = claude.historyIssue { issueText(localized(issue)) }
+                if let issue = claude.historyIssue { issueText(model.localizedClaudeText(issue)) }
             } else if let status = model.tokenActivityStatusText, !model.isTokenActivityLoading {
                 Text(status).foregroundStyle(.secondary).lineLimit(2)
             }
@@ -290,9 +335,7 @@ struct MenuUsageSummaryView: View {
         guard let day = CostUsageDateParser.parse(entry.date) else { return nil }
         return CodexTokenActivityDay(day: day, totalTokens: entry.totalTokens ?? 0,
             estimatedCostUSD: entry.costUSD,
-            modelTokenTotals: Dictionary((entry.modelBreakdowns ?? []).map {
-                ($0.modelName, $0.totalTokens ?? 0)
-            }, uniquingKeysWith: +), hasUnpricedUsage: entry.hasUnpricedUsage)
+            breakdowns: entry.modelBreakdowns ?? [], partial: ClaudeHistorySummary.hasUnpricedUsage(entry))
     }
 
     private var todayTokens: Int? {
@@ -304,6 +347,7 @@ struct MenuUsageSummaryView: View {
         return claude.historySummary().today.costUSD
     }
     private func refresh(force: Bool) {
+        guard !model.isMonitoringPaused else { return }
         if isClaude { claude.refresh(force: force) }
         else {
             model.refreshCodexAccounts()
@@ -314,11 +358,6 @@ struct MenuUsageSummaryView: View {
     private func issueText(_ value: String) -> some View {
         Text(value).foregroundStyle(ASBTone.caution.foreground).lineLimit(2).help(value)
     }
-    private func localized(_ value: String) -> String {
-        let parts = value.components(separatedBy: " / ")
-        return parts.count == 2 ? model.text(parts[0], parts[1]) : value
-    }
-    private func shortTitle(_ value: String) -> String { value.count > 30 ? String(value.prefix(27)) + "…" : value }
 }
 
 @MainActor

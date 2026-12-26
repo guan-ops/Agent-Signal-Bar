@@ -90,6 +90,40 @@ final class ClaudeFeatureDataTests: XCTestCase {
         let partial = await service.enrich(quota, cookie: "sessionKey=fixture", organization: org)
         XCTAssertEqual(partial.windows, quota.windows); XCTAssertNil(partial.prepaidBalance)
     }
+    func testOptionalAmountsNeverBorrowACurrencyFromAnotherResponse() async throws {
+        let quota = try ClaudeUsageSnapshot.parseUsage(
+            Data(#"{"extra_usage":{"is_enabled":true,"used_credits":1200,"monthly_limit":9000,"currency":"EUR"}}"#.utf8),
+            credentialID: "fixture", plan: nil, now: Date())
+        for payload in [#"{"is_enabled":true,"used_credits":1700}"#,
+                        #"{"is_enabled":true,"used_credits":1700,"currency":"12?"}"#,
+                        #"{"is_enabled":true,"currency":"CAD"}"#,
+                        #"{"is_enabled":true,"currency":"CAD","used_credits":-1}"#,
+                        #"{"error":"bad","is_enabled":true,"currency":"CAD","used_credits":1700}"#] {
+            let service = ClaudeWebUsageService { request in
+                let body = request.url?.lastPathComponent == "credits" ? #"{"amount":900,"currency":"???"}"# : payload
+                return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            let result = await service.enrich(quota, cookie: "sessionKey=fixture", organization: FeatureHTTP.organization)
+            XCTAssertEqual(result.extraUsed, 12)
+            XCTAssertEqual(result.extraLimit, 90)
+            XCTAssertEqual(result.extraCurrency, "EUR")
+            XCTAssertNil(result.prepaidBalance)
+        }
+        let missing = ClaudeUsageSnapshot.extraAmounts(["is_enabled": true, "used_credits": 100, "monthly_limit": 500])
+        XCTAssertEqual(missing.currency, "")
+        XCTAssertEqual(missing.used, 1)
+    }
+
+    func testInvalidCloudAndGrantRowsAreUnknownWhileVerifiedZeroRemainsZero() {
+        XCTAssertNil(ClaudeCloudCredits.parse(["limit_dollars": 10, "remaining_dollars": 25]))
+        let now = Date()
+        let invalid: [String: Any] = ["paused": false, "resets_left": 7, "ends_at": "bad"]
+        let zero: [String: Any] = ["paused": false, "resets_left": 0]
+        XCTAssertNil(ClaudeResetInventory.parse(["eligible": true, "grants": [invalid]], now: now))
+        XCTAssertEqual(ClaudeResetInventory.parse(["eligible": true, "grants": [invalid, zero]], now: now)?.available(at: now).count, 0)
+        XCTAssertEqual(ClaudeResetInventory.parse(["eligible": true, "grants": []], now: now)?.available(at: now).count, 0)
+    }
+
     func testWebRateLimitAndUnsupportedOptInRetry() async throws {
         let http = FeatureHTTP(); http.mode = .unsupportedOptIn
         let service = ClaudeWebUsageService { request in try http.respond(request) }
@@ -104,6 +138,23 @@ final class ClaudeFeatureDataTests: XCTestCase {
         }
         XCTAssertEqual(limited.requests.count, 1)
     }
+    func testMalformedClaudeCountersKeepValidOutput() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("claude-counter-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let logs = root.appendingPathComponent("projects")
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        let now = Date()
+        let timestamp = ISO8601DateFormatter().string(from: now)
+        let lines = ["true", "1.5", "9007199254740993", "1e100"].enumerated().map { id, invalid in
+            #"{"type":"assistant","timestamp":"\#(timestamp)","message":{"id":"m\#(id)","model":"claude-sonnet-4-6","usage":{"input_tokens":\#(invalid),"output_tokens":7}}}"#
+        }.joined(separator: "\n") + "\n"
+        try lines.write(to: logs.appendingPathComponent("events.jsonl"), atomically: true, encoding: .utf8)
+        let options = CostUsageScanner.Options(claudeProjectsRoots: [logs], cacheRoot: root.appendingPathComponent("cache"))
+        let report = try CostUsageScanner.loadDailyReportCancellable(
+            provider: .claude, since: now, until: now, now: now, options: options, checkCancellation: {})
+        XCTAssertEqual(report.summary?.totalTokens, 28)
+    }
+
     func testCoworkAuditDiscoveryAliasDedupAndIncompleteRecovery() throws {
         let root = URL(fileURLWithPath: "/private/tmp/claude-cowork-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -175,7 +226,7 @@ final class ClaudeFeatureDataTests: XCTestCase {
 final class ClaudeFeatureModelTests: XCTestCase {
     func testQuotaWarningsRecoveryHistoryReloadAndSourceIsolation() throws {
         let root = URL(fileURLWithPath: "/private/tmp/claude-quota-history-\(UUID()).json")
-        defer { try? FileManager.default.removeItem(at: root) }
+        defer { ClaudeQuotaHistory.flushPendingWrites(); try? FileManager.default.removeItem(at: root) }
         let store = ClaudeQuotaHistory(fileURL: root), prefs = ClaudeQuotaHistory.Preferences(low: true, reset: true)
         let now = Date(), reset = now.addingTimeInterval(3600)
         func value(_ used: Double, _ offset: Double, source: String = "Claude Code OAuth", account: String? = nil, credential: String = "fixture") -> ClaudeUsageSnapshot {
@@ -195,8 +246,40 @@ final class ClaudeFeatureModelTests: XCTestCase {
         _ = record(value(85, 1505, account: "verified"))
         XCTAssertEqual(record(value(95, 2107, account: "verified", credential: "rotated")).map(\.kind), [.low])
         XCTAssertTrue(record(value(99, 2408, credential: "cli-unverified-test")).isEmpty)
+        ClaudeQuotaHistory.flushPendingWrites()
         let data = try String(contentsOf: root, encoding: .utf8)
         XCTAssertFalse(data.contains("rotated")); XCTAssertFalse(data.contains("fixture"))
+    }
+
+    func testFullQuotaHistoryPrunesTiesSkipsDuplicateWritesAndClearsInOrder() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("quota-\(UUID()).json")
+        defer { ClaudeQuotaHistory.flushPendingWrites(); try? FileManager.default.removeItem(at: file) }
+        let now = Date(), reset = now.addingTimeInterval(3600)
+        let rows: [[String: Any]] = (0..<8000).map { index in
+            ["date": now.timeIntervalSinceReferenceDate - Double(8000 - index) * 300,
+             "usedPercent": Double(index % 100), "resetsAt": reset.timeIntervalSinceReferenceDate]
+        }
+        let windows = Dictionary(uniqueKeysWithValues: (0..<5).map { ("w\($0)", rows) })
+        let seed: [String: Any] = ["version": 1, "series": ["fixed": windows], "aliases": [:], "predictedCycles": [:]]
+        try JSONSerialization.data(withJSONObject: seed).write(to: file)
+        let history = ClaudeQuotaHistory(fileURL: file)
+        let snapshot = ClaudeUsageSnapshot(credentialID: "fixture", email: nil, organization: nil, plan: nil,
+            windows: [.init(id: "w0", title: "Window", usedPercent: 60, resetsAt: reset)], extraUsed: nil,
+            extraLimit: nil, extraCurrency: "USD", updatedAt: now, source: "Claude Web", accountKey: "fixed")
+        XCTAssertEqual(history.samples(snapshot: snapshot, windowID: "w0").count, 8000)
+        _ = history.record(snapshot, preferences: .init(), now: now)
+        ClaudeQuotaHistory.flushPendingWrites()
+        let firstWrite = try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber
+        XCTAssertNotNil(firstWrite)
+        _ = history.record(snapshot, preferences: .init(), now: now)
+        ClaudeQuotaHistory.flushPendingWrites()
+        let afterDuplicate = try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber
+        XCTAssertEqual(afterDuplicate, firstWrite)
+        let reloaded = ClaudeQuotaHistory(fileURL: file)
+        let count = (0..<5).reduce(0) { $0 + reloaded.samples(snapshot: snapshot, windowID: "w\($1)").count }
+        XCTAssertEqual(count, 40_000)
+        history.clear()
+        XCTAssertTrue(ClaudeQuotaHistory(fileURL: file).samples(snapshot: snapshot, windowID: "w0").isEmpty)
     }
     func testForecastRequiresRecentSameCycleConsumptionAndWarnsOnce() {
         let now = Date(), reset = now.addingTimeInterval(3600)
@@ -238,6 +321,53 @@ final class ClaudeFeatureModelTests: XCTestCase {
         XCTAssertNil(f.support.snapshot)
         f.support.forgetWebCookie()
         XCTAssertNil(try f.secrets.string(for: "session")); XCTAssertFalse(f.support.webEnabled)
+    }
+
+    func testRemovedWebOrganizationCanBeReplacedByTheOnlyRemainingOne() async throws {
+        let f = try FeatureFixture(); defer { f.clean() }
+        f.http.mode = .multipleOrganizations
+        f.support.saveWebCookie("sessionKey=fixture"); try await f.wait()
+        f.support.webOrganizationID = "22222222-2222-2222-2222-222222222222"
+        f.support.refresh(force: true); try await f.wait()
+        f.http.mode = .normal
+        f.support.refresh(force: true); try await f.wait()
+        XCTAssertNil(f.support.snapshot)
+        XCTAssertTrue(f.support.needsWebOrganizationPicker)
+        f.support.webOrganizationID = try XCTUnwrap(f.support.webOrganizations.first?.id)
+        f.support.refresh(force: true); try await f.wait()
+        XCTAssertEqual(f.support.snapshot?.organization, FeatureHTTP.organization.name)
+        XCTAssertFalse(f.support.needsWebOrganizationPicker)
+    }
+
+    func testCookieClearReportsDeletionFailureAndAllowsRetry() throws {
+        let f = try FeatureFixture(); defer { f.clean() }
+        let model = f.model()
+        XCTAssertTrue(model.setCodexManualOpenAICookieHeader("fixture=yes"))
+        f.secrets.failDeletion = true
+        model.clearDebugCookieCache()
+        XCTAssertEqual(model.codexManualOpenAICookieHeader, "fixture=yes")
+        XCTAssertNotNil(model.lastError)
+        XCTAssertEqual(model.debugCacheMessage, model.lastError)
+        f.secrets.failDeletion = false
+        model.clearDebugCookieCache()
+        XCTAssertNil(model.lastError)
+        XCTAssertTrue(model.codexManualOpenAICookieHeader.isEmpty)
+        XCTAssertEqual(model.debugCacheMessage, "Saved OpenAI Cookie cleared.")
+    }
+
+    func testCLIReplacementPreservesPreviousExecutableOnFailure() throws {
+        let f = try FeatureFixture(); defer { f.clean() }
+        let source = f.root.appendingPathComponent("incoming")
+        let destination = f.root.appendingPathComponent("agent-signal-light")
+        let previous = Data("old".utf8)
+        try previous.write(to: destination)
+        XCTAssertThrowsError(try MenuBarStatusModel.installCLI(sourcePath: source.path, destinationPath: destination.path))
+        XCTAssertEqual(try Data(contentsOf: destination), previous)
+        let next = Data("new".utf8)
+        try next.write(to: source)
+        try MenuBarStatusModel.installCLI(sourcePath: source.path, destinationPath: destination.path)
+        XCTAssertEqual(try Data(contentsOf: destination), next)
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: destination.path))
     }
     func testQuotaPublishesBeforeOptionalProfileAndSourceChangeDiscardsLateEnrichment() async throws {
         let suite = "claude-fast-quota-\(UUID())"
@@ -400,13 +530,18 @@ private final class FeatureHTTP: @unchecked Sendable {
     }
 }
 private final class FeatureSecrets: SecretStoring, @unchecked Sendable {
+    var failDeletion = false
     private let lock = NSLock(); private var storage: [String: Data] = [:]; private var reads = 0
     var readCount: Int { lock.lock(); defer { lock.unlock() }; return reads }
     func data(for key: String) throws -> Data? { lock.lock(); defer { lock.unlock() }; reads += 1; return storage[key] }
     func string(for key: String) throws -> String? { try data(for: key).flatMap { String(data: $0, encoding: .utf8) } }
     func set(_ data: Data, for key: String) throws { lock.lock(); defer { lock.unlock() }; storage[key] = data }
     func set(_ string: String, for key: String) throws { try set(Data(string.utf8), for: key) }
-    func delete(key: String) throws { lock.lock(); defer { lock.unlock() }; storage.removeValue(forKey: key) }
+    func delete(key: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        if failDeletion { throw CocoaError(.fileWriteNoPermission) }
+        storage.removeValue(forKey: key)
+    }
 }
 @MainActor
 private struct FeatureFixture {
@@ -425,6 +560,7 @@ private struct FeatureFixture {
     func model() -> MenuBarStatusModel {
         MenuBarStatusModel(store: SignalStateStore(stateFileURL: root.appendingPathComponent("state.json")), userDefaults: defaults,
             startsMonitoring: false, codexAccountManager: FeatureEmptyAccounts(), codexUsageSnapshotStore: .init(fileURL: root.appendingPathComponent("usage.json")),
+            openAICookieStore: secrets,
             codexTokenActivityScanner: CodexTokenActivityScanner(sessionRootURLs: [], cacheURL: root.appendingPathComponent("tokens.json"), costUsageCacheRootURL: root.appendingPathComponent("cost")),
             performsAccountSwitchBackgroundRefreshes: false, claudeSupport: support)
     }

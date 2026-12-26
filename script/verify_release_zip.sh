@@ -115,6 +115,7 @@ mkdir -p "$EXTRACT_DIR" "$INSTALL_ROOT"
 ditto -x -k --norsrc "$ZIP_PATH" "$EXTRACT_DIR"
 PAYLOAD="$EXTRACT_DIR/$APP_NAME"
 [[ -d "$PAYLOAD" ]] || die "zip did not extract $APP_NAME payload"
+/usr/bin/python3 "$ROOT_DIR/script/release_sources.py" "$PAYLOAD" --verify
 [[ ! -e "$PAYLOAD/.codex" ]] || die "release zip contains local development configuration"
 pass "release zip extracts"
 
@@ -137,6 +138,14 @@ import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
+payload = root.parent.parent
+if {p.name for p in payload.parent.iterdir()} != {payload.name}:
+    raise SystemExit("unexpected entry alongside the release payload")
+expected_dist = {"AgentSignalLight.app", "bin", "status-icon-preview", ".packaged-release"}
+if {p.name for p in root.parent.iterdir()} != expected_dist:
+    raise SystemExit("unexpected contents of release dist directory")
+if {p.name for p in (root.parent / "bin").iterdir()} != {"agent-signal", "agent-signal-light", "agent-signal-icon-preview"}:
+    raise SystemExit("unexpected contents of release bin directory")
 sheet = root / "status-icon-preview.png"
 manifest = root / "manifest.json"
 data = json.loads(manifest.read_text())
@@ -146,10 +155,18 @@ if len(records) != 72:
     raise SystemExit("preview manifest should contain 72 records")
 if sheet.stat().st_size <= 10_000:
     raise SystemExit("preview sheet is unexpectedly small")
+expected = {"manifest.json", "status-icon-preview.png", "status-bar-demo.gif",
+            "status-bar-minimal-dots.gif", "status-bar-minimal-dots-vertical.gif",
+            "status-bar-classic-lamp.gif", "status-bar-classic-lamp-vertical.gif",
+            "light-effects-en.gif", "light-effects-zh-CN.gif"}
 for item in records:
-    path = root / item["path"]
-    if not path.exists() or path.stat().st_size == 0:
-        raise SystemExit(f"missing preview icon {path}")
+    icon = Path(item["path"])
+    if icon.parent != Path("icons") or icon.suffix != ".png" or str(icon) in expected:
+        raise SystemExit(f"invalid preview icon entry: {icon}")
+    expected.add(str(icon))
+actual = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file() or path.is_symlink()}
+if actual != expected or any((root / name).is_symlink() or (root / name).stat().st_size == 0 for name in expected):
+    raise SystemExit("missing, empty or unexpected files in release previews")
 PY
 pass "release zip preview artifacts are complete"
 

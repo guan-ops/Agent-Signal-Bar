@@ -23,6 +23,20 @@ constexpr int kLoginTimeoutMs = 120'000;
 
 qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 
+asb::quota::Http httpForGeneration(const asb::quota::Http &http,
+                                   const std::shared_ptr<std::atomic<quint64>> &current, quint64 generation) {
+    return [http, current, generation](const asb::quota::HttpRequest &request) {
+        if (current->load() != generation) return asb::quota::HttpResponse{};
+        // Let an already dispatched refresh return its rotated token for
+        // fingerprint-checked persistence. Only new dispatches are suppressed.
+        return http(request);
+    };
+}
+
+bool authenticationRejected(const asb::quota::ClaudeResult &result) {
+    return result.error == "loginRequired" || result.error == "unauthorized";
+}
+
 QString firstExisting(const QStringList &candidates) {
     for (const QString &path : candidates) {
         if (!path.isEmpty() && QFileInfo(path).isFile()) return QDir::cleanPath(path);
@@ -32,8 +46,9 @@ QString firstExisting(const QStringList &candidates) {
 
 } // namespace
 
-QuotaService::QuotaService(QString dataDir, QString home, QObject *parent)
-    : QObject(parent), m_dataDir(std::move(dataDir)), m_home(std::move(home)) {
+QuotaService::QuotaService(QString dataDir, QString home, QObject *parent, asb::quota::Http http, ClaudeReader reader)
+    : QObject(parent), m_dataDir(std::move(dataDir)), m_home(std::move(home)), m_http(std::move(http)),
+      m_claudeReader(std::move(reader)) {
     setCodexHome(qEnvironmentVariable("CODEX_HOME"));
     if (const auto cookie = asb::secrets::readProtected(m_dataDir + "/secrets/openai-cookie.bin"))
         m_cookie = QString::fromUtf8(*cookie);
@@ -44,13 +59,18 @@ QuotaService::QuotaService(QString dataDir, QString home, QObject *parent)
 }
 
 QuotaService::~QuotaService() {
+    m_codexGeneration->fetch_add(1);
+    m_claudeGeneration->fetch_add(1);
     if (m_login) m_login->kill();
 }
 
 void QuotaService::setCodexHome(const QString &codexHomeEnv) {
-    m_authPath = asb::codexauth::authFilePath(m_home, codexHomeEnv);
+    const QString path = asb::codexauth::authFilePath(m_home, codexHomeEnv);
+    if (path == m_authPath) return;
+    m_authPath = path;
     m_configPath = QFileInfo(m_authPath).absolutePath() + "/config.toml";
     m_accounts = std::make_unique<asb::codexauth::AccountStore>(m_dataDir, m_authPath);
+    if (m_started) codexAccountChanged();
 }
 
 void QuotaService::start(bool network) {
@@ -66,39 +86,71 @@ void QuotaService::setPaused(bool paused) {
 }
 
 void QuotaService::tick() {
-    if (!m_started || !m_network || m_paused) return;
+    if (!m_started || !m_network) return;
+    // Catch logins and sign-outs done outside the app, including while monitoring is paused.
+    const QString fingerprint = asb::codexauth::fingerprint(asb::codexauth::readAuthData(m_authPath));
+    if (fingerprint != m_codexAuthFingerprint) {
+        m_codexGeneration->fetch_add(1);
+        m_codexAuthFingerprint = fingerprint;
+        invalidateCodexResult();
+        m_codexPending = true;
+        emit changed();
+    }
+    const auto claudeCredentials = readClaudeOAuthCredentials();
+    if (syncClaudeOAuthIdentity(claudeCredentials ? claudeCredentials->identity : QString()))
+        emit changed();
     const qint64 now = nowMs();
+    m_claudeRetryByOwner.removeIf([now](QHash<QString, qint64>::iterator it) { return it.value() <= now; });
+    const QString webOwner = claudeWebLimitOwner();
+    m_claude.retryAfterMs = m_claudeRetryByOwner.value(m_claudeOAuthIdentity);
+    if (!claudeCredentials || m_lastClaudeLimitOwner == webOwner)
+        m_claude.retryAfterMs = std::max(m_claude.retryAfterMs, m_claudeRetryByOwner.value(webOwner));
+    if (m_claude.retryAfterMs > now) m_claude.error = QStringLiteral("rateLimited");
+    else if (m_claude.error == "rateLimited") m_claude.error.clear();
+    if (m_paused) return;
     if (!m_codex.fetching && (m_codexPending || now - m_codexFetchedAtMs >= kFetchIntervalMs)) startCodexFetch();
-    if (!m_claude.fetching && (m_claudePending || now - m_claudeFetchedAtMs >= kFetchIntervalMs)) startClaudeFetch();
+    if (!m_claude.fetching && m_claude.retryAfterMs <= now
+        && (m_claudePending || now - m_claudeFetchedAtMs >= kFetchIntervalMs))
+        startClaudeFetch(claudeCredentials);
 }
 
 // --- Codex -----------------------------------------------------------------------------------
 
+QuotaService::CodexState QuotaService::codex(const QString &authFingerprint) const {
+    if (authFingerprint == m_codexAuthFingerprint) return m_codex;
+    CodexState state;
+    state.fetching = m_codex.fetching;
+    return state;
+}
+
 void QuotaService::setCodexSource(const QString &source) {
     if (source == m_codexSource) return;
     m_codexSource = source;
-    ++m_codexGeneration;
-    refreshCodex();
+    codexAccountChanged();
 }
 
 void QuotaService::setCookieMode(const QString &mode) {
     if (mode == m_cookieMode) return;
     m_cookieMode = mode;
-    ++m_codexGeneration;
-    refreshCodex();
+    codexAccountChanged();
 }
 
-void QuotaService::setCookie(const QString &pasted) {
+bool QuotaService::setCookie(const QString &pasted) {
     const QString path = m_dataDir + "/secrets/openai-cookie.bin";
+    const QString previous = m_cookie;
     if (pasted.trimmed().isEmpty()) {
+        if (!asb::secrets::removeProtected(path)) return false;
         m_cookie.clear();
-        QFile::remove(path);
     } else {
         const QString cookie = asb::quota::sanitizeCookieHeader(pasted);
-        if (cookie.isEmpty() || !asb::secrets::writeProtected(path, cookie.toUtf8())) return;
+        if (cookie.isEmpty() || !asb::secrets::writeProtected(path, cookie.toUtf8())) return false;
         m_cookie = cookie;
     }
-    refreshCodex();
+    if (m_cookie != previous && m_codexSource == "automatic" && m_cookieMode == "manual")
+        codexAccountChanged();
+    else
+        refreshCodex();
+    return true;
 }
 
 void QuotaService::refreshCodex() {
@@ -111,6 +163,7 @@ void QuotaService::startCodexFetch() {
     m_codexPending = false;
     m_codex.fetching = true;
     m_codexFetchedAtMs = nowMs();
+    const quint64 generation = m_codexGeneration->load();
     emit changed();
     asb::quota::CodexOptions options;
     options.authPath = m_authPath;
@@ -122,18 +175,27 @@ void QuotaService::startCodexFetch() {
         asb::codexauth::AccountStore(dataDir, authPath).persistRefreshed(oldFingerprint, data);
     };
     QPointer<QuotaService> self(this);
-    const quint64 generation = m_codexGeneration;
-    QThreadPool::globalInstance()->start([self, options, generation] {
-        const asb::quota::CodexResult result = asb::quota::fetchCodex(options, asb::quota::blockingHttp, nowMs());
+    QThreadPool::globalInstance()->start([self, options, generation,
+                                          http = httpForGeneration(m_http, m_codexGeneration, generation)] {
+        const asb::quota::CodexResult result = asb::quota::fetchCodex(options, http, nowMs());
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, result, generation] {
             if (!self) return;
             CodexState &state = self->m_codex;
             state.fetching = false;
             // Started for an account (or source) that is no longer current: its numbers or errors
             // belong to that account, so drop them and fetch again for the current one.
-            if (generation != self->m_codexGeneration) {
+            if (generation != self->m_codexGeneration->load()) {
                 emit self->changed();
                 self->tick();
+                return;
+            }
+            const QString fingerprint = asb::codexauth::fingerprint(asb::codexauth::readAuthData(self->m_authPath));
+            if (fingerprint != self->m_codexAuthFingerprint) {
+                self->m_codexAuthFingerprint = fingerprint;
+                self->invalidateCodexResult();
+            }
+            if (result.authFingerprint != fingerprint) {
+                self->refreshCodex();
                 return;
             }
             state.error = result.ok ? QString() : result.error;
@@ -144,7 +206,8 @@ void QuotaService::startCodexFetch() {
             } else if (result.error == "noCredentials" || result.error == "apiKey" || result.error == "unauthorized"
                        || result.error == "refreshRejected") {
                 // An auth failure makes the old numbers someone else's: drop them (as macOS does).
-                state.hasResult = false;
+                self->invalidateCodexResult();
+                state.error = result.error;
             }
             emit self->changed();
             if (self->m_codexPending) self->tick();
@@ -170,11 +233,17 @@ void QuotaService::removeAccount(const QString &id) {
     codexAccountChanged();
 }
 
-void QuotaService::codexAccountChanged() {
-    // The old account's quota must not show under the new one, including a fetch still in flight.
-    ++m_codexGeneration;
+void QuotaService::invalidateCodexResult() {
     m_codex.hasResult = false;
+    m_codex.result = {};
+    m_codex.updatedAtMs = 0;
     m_codex.error.clear();
+}
+
+void QuotaService::codexAccountChanged() {
+    m_codexGeneration->fetch_add(1);
+    m_codexAuthFingerprint = asb::codexauth::fingerprint(asb::codexauth::readAuthData(m_authPath));
+    invalidateCodexResult();
     refreshCodex();
 }
 
@@ -236,7 +305,7 @@ void QuotaService::addAccount() {
         if (ok) codexAccountChanged();
         else emit changed();
     };
-    connect(process, &QProcess::finished, this, [this, process, finish](int code, QProcess::ExitStatus status) {
+    connect(process, &QProcess::finished, this, [this, finish](int code, QProcess::ExitStatus status) {
         QString error;
         const bool ok = status == QProcess::NormalExit && code == 0
             && m_accounts->addFromFile(m_loginHome + "/auth.json", &error).has_value();
@@ -258,12 +327,20 @@ void QuotaService::cancelAddAccount() {
 
 // --- Claude ----------------------------------------------------------------------------------
 
+void QuotaService::invalidateClaudeResult(bool keepOrganizations) {
+    const auto organizations = keepOrganizations ? m_claude.result.organizations : QStringList();
+    m_claude.hasResult = false;
+    m_claude.result = {};
+    m_claude.result.organizations = organizations;
+    m_claude.updatedAtMs = 0;
+}
+
 void QuotaService::setClaudeConsent(bool allowed) {
     if (allowed == m_claudeConsent) return;
     m_claudeConsent = allowed;
     if (!allowed && m_claudeSource != "web") {
-        ++m_claudeGeneration; // an OAuth read still in flight must not publish after the user said no
-        m_claude.hasResult = false;
+        m_claudeGeneration->fetch_add(1);
+        invalidateClaudeResult();
     }
     refreshClaude();
 }
@@ -271,9 +348,10 @@ void QuotaService::setClaudeConsent(bool allowed) {
 void QuotaService::setClaudeSource(const QString &source) {
     if (source == m_claudeSource) return;
     m_claudeSource = source;
-    ++m_claudeGeneration;
-    m_claude.hasResult = false;
-    m_claude.retryAfterMs = 0; // the previous source's 429 must not keep the new one from being asked
+    m_claudeGeneration->fetch_add(1);
+    invalidateClaudeResult();
+    m_claude.error.clear();
+    m_lastClaudeLimitOwner.clear();
     refreshClaude();
 }
 
@@ -283,8 +361,8 @@ void QuotaService::setClaudeOrganization(const QString &uuid) {
     if (m_claudeSource != "oauth") {
         // Another organization's quota and billing: the old one's must not show, and a request
         // still in flight for it must not publish. The organization choices stay for the picker.
-        ++m_claudeGeneration;
-        m_claude.hasResult = false;
+        m_claudeGeneration->fetch_add(1);
+        invalidateClaudeResult(true);
         m_claude.error.clear();
     }
     refreshClaude();
@@ -293,33 +371,51 @@ void QuotaService::setClaudeOrganization(const QString &uuid) {
 bool QuotaService::setClaudeSession(const QString &pasted) {
     const QString path = m_dataDir + "/secrets/claude-session.bin";
     if (pasted.trimmed().isEmpty()) {
+        if (!asb::secrets::removeProtected(path)) return false;
+        if (m_sessionKey.isEmpty()) return true;
         m_sessionKey.clear();
-        QFile::remove(path);
         claudeSessionChanged();
         return true;
     }
     const QString key = asb::quota::sanitizeClaudeSessionKey(pasted);
     if (key.isEmpty() || !asb::secrets::writeProtected(path, key.toUtf8())) return false;
+    if (m_sessionKey == key) return true;
     m_sessionKey = key;
     claudeSessionChanged();
     return true;
 }
 
 void QuotaService::claudeSessionChanged() {
-    m_claude.retryAfterMs = 0; // a 429 for the old session says nothing about the new one
     if (m_claudeSource != "oauth") {
         // Possibly another claude.ai account: its quota, billing and organizations must not show,
         // and a request still in flight for the old session must not publish (or re-arm a back-off).
-        ++m_claudeGeneration;
-        m_claude.hasResult = false;
+        m_claudeGeneration->fetch_add(1);
+        invalidateClaudeResult();
         m_claude.error.clear();
-        m_claude.result.organizations.clear();
     }
     refreshClaude();
 }
 
-bool QuotaService::hasClaudeCredentials() const {
-    return asb::quota::readClaudeCredentials(m_home, qEnvironmentVariable("CLAUDE_CONFIG_DIR")).has_value();
+QString QuotaService::claudeWebLimitOwner() const {
+    if (m_sessionKey.isEmpty() || m_claudeSource == "oauth") return {};
+    return "web/" + asb::codexauth::fingerprint(m_sessionKey.toUtf8()) + '/' + m_claudeOrganization;
+}
+
+std::optional<asb::quota::ClaudeCredentials> QuotaService::readClaudeOAuthCredentials() const {
+    if (!m_claudeConsent || m_claudeSource == "web") return std::nullopt;
+    return m_claudeReader(m_home, qEnvironmentVariable("CLAUDE_CONFIG_DIR"));
+}
+
+bool QuotaService::syncClaudeOAuthIdentity(const QString &identity) {
+    if (identity == m_claudeOAuthIdentity) return false;
+    m_claudeOAuthIdentity = identity;
+    m_claudeGeneration->fetch_add(1);
+    const bool fetching = m_claude.fetching;
+    m_claude = {};
+    m_claude.fetching = fetching;
+    m_lastClaudeLimitOwner.clear();
+    m_claudePending = true;
+    return true;
 }
 
 void QuotaService::refreshClaude() {
@@ -328,75 +424,108 @@ void QuotaService::refreshClaude() {
     emit changed();
 }
 
-QString QuotaService::claudeCliVersion() {
-    // ClaudeCodeVersion: `claude --version`, else the macOS fallback; looked up once.
-    if (m_claudeVersionChecked) return m_claudeVersion;
-    m_claudeVersionChecked = true;
+namespace {
+
+QString claudeCliVersion(const QString &home) {
     QString exe = QStandardPaths::findExecutable("claude");
     if (exe.isEmpty())
-        exe = firstExisting({m_home + "/.local/bin/claude.exe", qEnvironmentVariable("APPDATA") + "/npm/claude.cmd"});
-    if (exe.isEmpty()) return m_claudeVersion;
+        exe = firstExisting({home + "/.local/bin/claude.exe", qEnvironmentVariable("APPDATA") + "/npm/claude.cmd"});
+    if (exe.isEmpty()) return {};
     QProcess process;
     if (exe.endsWith(".cmd", Qt::CaseInsensitive)) process.start("cmd.exe", {"/d", "/c", QDir::toNativeSeparators(exe), "--version"});
     else process.start(exe, {"--version"});
     if (process.waitForFinished(5000)) {
         static const QRegularExpression version("(\\d+\\.\\d+\\.\\d+)");
         const auto match = version.match(QString::fromUtf8(process.readAllStandardOutput()));
-        if (match.hasMatch()) m_claudeVersion = match.captured(1);
+        if (match.hasMatch()) return match.captured(1);
     } else {
         process.kill();
     }
-    return m_claudeVersion;
+    return {};
 }
 
-void QuotaService::startClaudeFetch() {
+} // namespace
+
+void QuotaService::startClaudeFetch(const std::optional<asb::quota::ClaudeCredentials> &credentials) {
     m_claudePending = false;
     m_claudeFetchedAtMs = nowMs();
-    const bool useOAuth = m_claudeSource != "web";
     const bool useWeb = m_claudeSource != "oauth" && !m_sessionKey.isEmpty();
-    if (m_claude.retryAfterMs > nowMs()) return; // a 429 asked us to wait
-    std::optional<asb::quota::ClaudeCredentials> credentials;
-    if (useOAuth && m_claudeConsent)
-        credentials = asb::quota::readClaudeCredentials(m_home, qEnvironmentVariable("CLAUDE_CONFIG_DIR"));
     if (!credentials && !useWeb) {
         m_claude.error = m_claudeSource == "web" ? QStringLiteral("noSession")
             : !m_claudeConsent ? QStringLiteral("consentRequired") : QStringLiteral("noCredentials");
-        m_claude.hasResult = false;
+        invalidateClaudeResult();
         emit changed();
         return;
     }
     m_claude.fetching = true;
-    emit changed();
-    const QString version = claudeCliVersion();
+    const auto cachedVersion = m_claudeVersion;
     const QString sessionKey = useWeb ? m_sessionKey : QString();
     const QString organization = m_claudeOrganization;
+    const QString webOwner = claudeWebLimitOwner();
+    const qint64 webRetryAfter = m_claudeRetryByOwner.value(webOwner);
     QPointer<QuotaService> self(this);
-    const quint64 generation = m_claudeGeneration;
-    QThreadPool::globalInstance()->start([self, credentials, version, sessionKey, organization, generation] {
+    const quint64 generation = m_claudeGeneration->load();
+    const bool hadOAuthResult = m_claude.hasResult && m_claude.result.usage.source == "Claude Code OAuth";
+    emit changed();
+    QThreadPool::globalInstance()->start([self, credentials, cachedVersion, sessionKey, organization, generation,
+                                         webOwner, webRetryAfter, hadOAuthResult, home = m_home,
+                                         http = httpForGeneration(m_http, m_claudeGeneration, generation)] {
         asb::quota::ClaudeResult result;
-        if (credentials) result = asb::quota::fetchClaudeOAuth(*credentials, version, asb::quota::blockingHttp, nowMs());
+        auto version = cachedVersion;
+        if (credentials) {
+            if (!version) version = claudeCliVersion(home);
+            result = asb::quota::fetchClaudeOAuth(*credentials, *version, http, nowMs());
+        }
         // automatic: OAuth first, then the web session; a 429 ends the chain.
-        if ((!credentials || !result.ok) && !sessionKey.isEmpty() && result.error != "rateLimited")
-            result = asb::quota::fetchClaudeWeb(sessionKey, organization, asb::quota::blockingHttp);
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, result, generation] {
+        const bool usedWeb = (!credentials || !result.ok) && !sessionKey.isEmpty() && result.error != "rateLimited";
+        if (usedWeb) {
+            // Do not wait for a slow Web fallback to hide a rejected OAuth
+            // snapshot. Its failure code may be replaced by the Web result.
+            if (hadOAuthResult && authenticationRejected(result)) {
+                QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation] {
+                    if (!self || generation != self->m_claudeGeneration->load()) return;
+                    self->invalidateClaudeResult();
+                    emit self->changed();
+                }, Qt::QueuedConnection);
+            }
+            if (webRetryAfter > nowMs()) {
+                result.error = QStringLiteral("rateLimited");
+                result.retryAfterMs = webRetryAfter;
+            } else {
+                result = asb::quota::fetchClaudeWeb(sessionKey, organization, http);
+            }
+        }
+        const QString owner = usedWeb ? webOwner : credentials->identity;
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, result, generation, version, owner, usedWeb] {
             if (!self) return;
             ClaudeState &state = self->m_claude;
             state.fetching = false;
-            if (generation != self->m_claudeGeneration) { // another source, or consent withdrawn
+            if (generation == self->m_claudeGeneration->load()) {
+                const auto current = self->readClaudeOAuthCredentials();
+                self->syncClaudeOAuthIdentity(current ? current->identity : QString());
+            }
+            if (generation != self->m_claudeGeneration->load()) { // another source, or consent withdrawn
                 emit self->changed();
                 self->tick();
                 return;
             }
+            self->m_claudeVersion = version;
+            if (result.error == "rateLimited") self->m_claudeRetryByOwner.insert(owner, result.retryAfterMs);
             state.error = result.ok ? QString() : result.error;
-            if (result.error == "rateLimited") state.retryAfterMs = result.retryAfterMs;
+            state.retryAfterMs = result.retryAfterMs;
+            self->m_lastClaudeLimitOwner = result.error == "rateLimited" ? owner : QString();
             if (result.ok) {
                 state.result = result;
                 state.hasResult = true;
                 state.updatedAtMs = nowMs();
             } else {
+                // A rejected Web session must not leave its organization picker
+                // behind. A transient failure may retain only an authorized snapshot.
+                if (authenticationRejected(result)
+                    || (usedWeb && result.error == "chooseOrganization" && state.result.usage.source == "claude.ai"))
+                    self->invalidateClaudeResult();
                 // A transient failure (offline, 5xx) keeps the organization picker it had.
                 if (!result.organizations.isEmpty()) state.result.organizations = result.organizations;
-                if (result.error == "loginRequired" || result.error == "unauthorized") state.hasResult = false;
             }
             emit self->changed();
             if (self->m_claudePending) self->tick();

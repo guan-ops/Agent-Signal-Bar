@@ -8,6 +8,7 @@ final class ClaudeSupportModel: ObservableObject {
     @Published private(set) var snapshot: ClaudeUsageSnapshot?
     @Published private(set) var quotaIssue: String?
     @Published private(set) var historyIssue: String?
+    private(set) var deferredHistoryFileCount = 0
     @Published private(set) var swapIssue: String?
     @Published private(set) var switchIssue: String?
     @Published private(set) var isRefreshing = false
@@ -22,13 +23,24 @@ final class ClaudeSupportModel: ObservableObject {
     private var loginTask: Task<Void, Never>?
     private let loginRunner: @Sendable (URL) async throws -> Void
     @Published var loginMessage: String?
-    @Published var claudePath: String { didSet { defaults.set(claudePath, forKey: "claude.executablePath") } }
+    @Published var claudePath: String {
+        didSet {
+            defaults.set(claudePath, forKey: "claude.executablePath")
+            guard claudePath != oldValue, usageSource == .cli || (usageSource == .automatic && cliFallbackEnabled) else { return }
+            invalidateCLIUsage()
+        }
+    }
     @Published var swapPath: String { didSet { defaults.set(swapPath, forKey: "claude.swapPath"); resetIdentity() } }
     @Published var swapEnabled: Bool { didSet { defaults.set(swapEnabled, forKey: "claude.swapEnabled"); resetIdentity() } }
     @Published private(set) var credentialConsent: Bool
     @Published private(set) var credentialReadBlocked = false
     @Published var usageSource: ClaudeUsageSource { didSet { defaults.set(usageSource.rawValue, forKey: "claude.providerSource"); resetIdentity() } }
-    @Published var cliFallbackEnabled: Bool { didSet { defaults.set(cliFallbackEnabled, forKey: "claude.cliFallback") } }
+    @Published var cliFallbackEnabled: Bool {
+        didSet {
+            defaults.set(cliFallbackEnabled, forKey: "claude.cliFallback")
+            if cliFallbackEnabled != oldValue, usageSource == .automatic { invalidateCLIUsage() }
+        }
+    }
     @Published var cliBackgroundEnabled: Bool { didSet { defaults.set(cliBackgroundEnabled, forKey: "claude.cliBackground") } }
     @Published var webEnabled: Bool { didSet { defaults.set(webEnabled, forKey: "claude.webEnabled"); if !webEnabled { cachedWebCookie = nil }; resetIdentity() } }
     @Published var webBrowser: String { didSet { defaults.set(webBrowser, forKey: "claude.webBrowserChoice") } }
@@ -42,6 +54,10 @@ final class ClaudeSupportModel: ObservableObject {
     @Published var inspectedAccountNumber: Int?
     @Published private(set) var accountsUpdatedAt: Date?
     @Published private(set) var webOrganizations: [ClaudeWebOrganization] = []
+    var needsWebOrganizationPicker: Bool {
+        webOrganizations.count > 1 || (!webOrganizations.isEmpty && !webOrganizationID.isEmpty
+            && !webOrganizations.contains(where: { $0.id == webOrganizationID }))
+    }
     @Published private(set) var isImportingWeb = false
     @Published private(set) var webMessage: String?
     @Published private(set) var lastQuotaNotice: ClaudeQuotaNotice?
@@ -61,12 +77,16 @@ final class ClaudeSupportModel: ObservableObject {
     private var webImportTask: Task<Void, Never>?
     private let defaults: UserDefaults
     private let readCredentials: @Sendable (Bool) throws -> ClaudeCredential
-    private let historyLoader: HistoryLoader
-    private let loadsHistoryDetails: Bool
+    private let historyLoader: HistoryLoader?
     private let service: ClaudeUsageService
     private var generation = UUID()
     private var lastRefresh: Date?
     private var refreshTask: Task<Void, Never>?
+    private var historyWatcher: SessionHistoryWatcher?
+    private var historyChangeTask: Task<Void, Never>?
+    private var historyChangePending = false
+    private var lastHistoryDemand: ContinuousClock.Instant?
+    private var nextLocalScan: ContinuousClock.Instant?
     private var switchingTask: Task<Void, Never>?
     private var switchOperationID: UUID?
     private let switchWaitLimit: Duration
@@ -87,8 +107,7 @@ final class ClaudeSupportModel: ObservableObject {
         defaults.removeObject(forKey: "claude.usageSource")
         defaults.removeObject(forKey: "claude.webBrowser")
         self.readCredentials = readCredentials
-        self.historyLoader = historyLoader ?? { try ClaudeSupportModel.scanHistory(checkCancellation: $0) }
-        self.loadsHistoryDetails = historyLoader == nil
+        self.historyLoader = historyLoader
         self.defaults = defaults
         self.service = service
         self.webService = webService
@@ -161,22 +180,43 @@ final class ClaudeSupportModel: ObservableObject {
         }
     }
 
+    private func cancelRefresh() {
+        refreshTask?.cancel()
+        stopHistoryObservation()
+        isRefreshing = false
+        isHistoryScanning = false
+        lastRefresh = nil
+    }
+
+    private func clearCLICache() {
+        cachedCLI = nil
+        unverifiedCLIOwner = "cli-unverified-" + UUID().uuidString
+    }
+
+    private func invalidateCLIUsage() {
+        // The previous executable or fallback can still be returning a result.
+        // Keep unrelated accounts and non-CLI snapshots intact.
+        let refreshRequested = hasRecentHistoryDemand
+        cancelRefresh()
+        clearCLICache()
+        if snapshot?.source == "Claude CLI" { snapshot = nil }
+        quotaIssue = nil
+        // A settings change does not authorize a manual CLI run.
+        if refreshRequested { refresh() }
+    }
+
     func resetIdentity() {
         if isImportingWeb { webImportTask?.cancel(); isImportingWeb = false }
         generation = UUID()
-        refreshTask?.cancel()
+        cancelRefresh()
         loginTask?.cancel()
         isLoggingIn = false
         loginMessage = nil
-        isRefreshing = false
-        isHistoryScanning = false
         snapshot = nil
-        cachedCLI = nil
-        unverifiedCLIOwner = "cli-unverified-" + UUID().uuidString
+        clearCLICache()
         accounts = []
         quotaIssue = nil
         swapIssue = nil
-        lastRefresh = nil
     }
 
     /// Mirrors the app's monitoring pause. While paused no quota request, history scan,
@@ -185,17 +225,29 @@ final class ClaudeSupportModel: ObservableObject {
     var isMonitoringPaused = false {
         didSet {
             guard isMonitoringPaused, !oldValue else { return }
-            refreshTask?.cancel()
-            isRefreshing = false
-            isHistoryScanning = false
-            lastRefresh = nil
+            cancelRefresh()
         }
     }
 
     func refresh(force: Bool = false, allowPrompt: Bool = false) {
-        guard !isMonitoringPaused, !isRefreshing, !isSwitching, !isLoggingIn else { return }
+        guard !isMonitoringPaused, !isSwitching, !isLoggingIn else { return }
+        lastHistoryDemand = .now
+        guard !isRefreshing else { return }
         if !force, let lastRefresh, Date().timeIntervalSince(lastRefresh) < 60 { return }
+        // Full refresh supersedes a pending local-only refresh. Custom loaders
+        // must never start watching the signed-in user's session directories.
+        historyChangeTask?.cancel()
+        historyChangeTask = nil
+        historyChangePending = false
+        if historyLoader == nil, historyWatcher == nil {
+            historyWatcher = SessionHistoryWatcher(roots: ClaudeHistoryRoots.watchDirectories()) { [weak self] in
+                Task { @MainActor [weak self] in self?.historyFilesChanged() }
+            }
+        }
         isRefreshing = true
+        // Reserve the local scan before the task group starts. Once it
+        // completes, slow quota / account requests must not block new writes.
+        isHistoryScanning = true
         lastRefresh = Date()
         let generation = generation
         refreshTask = Task { [weak self] in
@@ -205,7 +257,7 @@ final class ClaudeSupportModel: ObservableObject {
                 // cancelled task must not clear them for a refresh started after it.
                 if self.generation == generation, !Task.isCancelled {
                     self.isRefreshing = false
-                    self.isHistoryScanning = false
+                    self.scheduleLocalHistoryRefresh()
                 }
             }
             await withTaskGroup(of: Void.self) { group in
@@ -213,6 +265,43 @@ final class ClaudeSupportModel: ObservableObject {
                 group.addTask { await self.refreshSavedAccounts(generation: generation) }
                 group.addTask { await self.refreshHistory(generation: generation) }
             }
+        }
+    }
+
+    private func stopHistoryObservation() {
+        historyWatcher = nil
+        historyChangeTask?.cancel()
+        historyChangeTask = nil
+        historyChangePending = false
+        lastHistoryDemand = nil
+        nextLocalScan = nil
+    }
+
+    private var hasRecentHistoryDemand: Bool {
+        // Visible Claude views request a refresh every minute or more often.
+        guard !isMonitoringPaused, let lastHistoryDemand else { return false }
+        return lastHistoryDemand.duration(to: .now) < .seconds(75)
+    }
+
+    func historyFilesChanged() {
+        guard hasRecentHistoryDemand else { return }
+        historyChangePending = true
+        scheduleLocalHistoryRefresh()
+    }
+
+    private func scheduleLocalHistoryRefresh() {
+        guard historyChangePending, historyChangeTask == nil, !isHistoryScanning, !isMonitoringPaused,
+              !isSwitching, !isLoggingIn else { return }
+        let generation = generation
+        let deadline = max(nextLocalScan ?? .now, .now.advanced(by: .milliseconds(150)))
+        historyChangeTask = Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard let self, !Task.isCancelled, self.generation == generation else { return }
+            self.historyChangePending = false
+            await self.refreshHistory(generation: generation)
+            guard !Task.isCancelled, self.generation == generation else { return }
+            self.historyChangeTask = nil
+            self.scheduleLocalHistoryRefresh()
         }
     }
 
@@ -249,7 +338,7 @@ final class ClaudeSupportModel: ObservableObject {
             guard self.generation == generation, !Task.isCancelled else { return }
             if snapshot?.source == "Claude Code OAuth" || snapshot?.source == "Claude CLI" {
                 let current = credentialConsent ? try? await readCredential(allowPrompt: false) : nil
-                guard self.generation == generation else { return }
+                guard self.generation == generation, !Task.isCancelled else { return }
                 if current?.identity != snapshot?.credentialID { snapshot = nil }
             } else if error as? ClaudeSupportError == .webLoginRequired {
                 snapshot = nil
@@ -287,6 +376,8 @@ final class ClaudeSupportModel: ObservableObject {
 
     private func refreshCLI(generation: UUID, manual: Bool) async throws {
         let credential = credentialConsent ? try? await readCredential(allowPrompt: false) : nil
+        // The optional credential read can swallow cancellation.
+        guard self.generation == generation, !Task.isCancelled else { throw CancellationError() }
         let owner = credential?.identity ?? unverifiedCLIOwner
         if let cachedCLI, cachedCLI.credentialID == owner, cachedCLI.isFresh(at: Date()),
            cachedCLI.windows.allSatisfy({ $0.resetsAt.map { $0 > Date() } ?? true }), !manual {
@@ -298,6 +389,7 @@ final class ClaudeSupportModel: ObservableObject {
         guard self.generation == generation, !Task.isCancelled else { throw CancellationError() }
         if let credential {
             let current = try await readCredential(allowPrompt: false)
+            guard self.generation == generation, !Task.isCancelled else { throw CancellationError() }
             guard current.identity == credential.identity else { snapshot = nil; throw ClaudeSupportError.accountChanged }
         }
         cachedCLI = value
@@ -361,29 +453,51 @@ final class ClaudeSupportModel: ObservableObject {
 
     private func refreshHistory(generation: UUID) async {
         guard self.generation == generation, !Task.isCancelled else { return }
-        isHistoryScanning = true
-        historyIssue = nil
-        defer { if self.generation == generation, !Task.isCancelled { isHistoryScanning = false } }
-        let historyLoader = historyLoader
-        let loadsDetails = loadsHistoryDetails
+        let started = ContinuousClock.now
+        var completed = false
         var attempt = 1
+        if !isHistoryScanning { isHistoryScanning = true }
+        if deferredHistoryFileCount == 0 { historyIssue = nil }
+        defer {
+            if self.generation == generation, !Task.isCancelled {
+                isHistoryScanning = false
+                // Coalesce bursts and give large histories breathing room.
+                // The in-app switch is independent of macOS Low Power Mode.
+                let lowPower = (defaults.object(forKey: "isLowPowerModeEnabled") as? Bool ?? false)
+                    || ProcessInfo.processInfo.isLowPowerModeEnabled
+                let delay = SessionHistoryWatcher.refreshDelay(
+                    proposed: started.duration(to: .now) * 2, lowPower: lowPower,
+                    changesDuringScan: historyChangePending, readFailed: !completed || attempt > 1)
+                nextLocalScan = .now.advanced(by: delay)
+                scheduleLocalHistoryRefresh()
+            }
+        }
+        let historyLoader = historyLoader
         while true {
             do {
                 // Serialize disk/cache work and propagate reset cancellation into
                 // the scanner, including work still queued behind an older scan.
-                let result = try await CostUsageScanExecutor.run { checkCancellation in
+                let result: (report: CostUsageDailyReport, details: CodexUsageDetails?, deferred: Int) = try await CostUsageScanExecutor.run { checkCancellation in
                     try checkCancellation()
-                    let report = try historyLoader(checkCancellation)
-                    try checkCancellation()
-                    let details = loadsDetails ? try Self.loadHistoryDetails(checkCancellation: checkCancellation) : nil
-                    try checkCancellation()
-                    return (report, details)
+                    if let historyLoader {
+                        let report = try historyLoader(checkCancellation)
+                        try checkCancellation()
+                        return (report, nil, 0)
+                    }
+                    var pending = 0
+                    let snapshot = try Self.scanHistorySnapshot(acceptingDeferredFiles: { pending = $0 },
+                                                                checkCancellation: checkCancellation)
+                    return (snapshot.report, snapshot.details, pending)
                 }
                 guard self.generation == generation, !Task.isCancelled else { return }
-                self.days = result.0.data
-                self.historyDetails = result.1
+                completed = true
+                self.deferredHistoryFileCount = result.deferred
+                self.days = result.report.data
+                self.historyDetails = result.details
                 self.historyUpdatedAt = Date()
-                self.historyIssue = nil
+                self.historyIssue = result.deferred > 0
+                    ? "部分记录尚未写完或过大，只显示已确认的用量，其他会话照常更新。 / Some records are unfinished or too large. Showing confirmed usage while other sessions keep updating."
+                    : nil
                 return
             } catch {
                 guard self.generation == generation, !Task.isCancelled else { return }
@@ -408,7 +522,7 @@ final class ClaudeSupportModel: ObservableObject {
     nonisolated static let historyChangeRetryDelay: Duration = .milliseconds(300)
 
     func historySummary(now: Date = Date()) -> ClaudeHistorySummary {
-        ClaudeHistorySummary(days: days, updatedAt: historyUpdatedAt, now: now)
+        ClaudeHistorySummary(days: days, updatedAt: historyUpdatedAt, now: now, hasDeferredFiles: deferredHistoryFileCount > 0)
     }
 
     nonisolated private static var historyCacheRoot: URL {
@@ -416,25 +530,33 @@ final class ClaudeSupportModel: ObservableObject {
             .appendingPathComponent("AgentSignalLight/ClaudeUsage", isDirectory: true)
     }
 
-    nonisolated private static func loadHistoryDetails(checkCancellation: () throws -> Void) throws -> CodexUsageDetails {
-        try checkCancellation()
-        let cache = try CostUsageCacheIO.loadRequired(provider: .claude, cacheRoot: historyCacheRoot)
-        return try CostUsageScanner.buildClaudeUsageDetails(cache: cache, now: Date(), modelsDevCacheRoot: historyCacheRoot,
-                                                            checkCancellation: checkCancellation)
-    }
-
     nonisolated static func scanHistory(
         roots: [URL]? = nil, cacheRoot: URL? = nil, now: Date = Date(),
         checkCancellation: @escaping @Sendable () throws -> Void = { try Task.checkCancellation() }
     ) throws -> CostUsageDailyReport {
+        try scanHistorySnapshot(roots: roots, cacheRoot: cacheRoot, now: now,
+                                checkCancellation: checkCancellation).report
+    }
+
+    nonisolated static func scanHistorySnapshot(
+        roots: [URL]? = nil, cacheRoot: URL? = nil, now: Date = Date(),
+        acceptingDeferredFiles: ((Int) -> Void)? = nil,
+        checkCancellation: @escaping @Sendable () throws -> Void = { try Task.checkCancellation() }
+    ) throws -> (report: CostUsageDailyReport, details: CodexUsageDetails?) {
+        try checkCancellation()
         let calendar = Calendar.current
         let start = calendar.date(byAdding: .day, value: -29, to: calendar.startOfDay(for: now))!
         let cache = cacheRoot ?? historyCacheRoot
         var options = CostUsageScanner.Options()
         options.claudeProjectsRoots = roots
         options.cacheRoot = cache
-        return try CostUsageScanner.loadDailyReportCancellable(provider: .claude, since: start, until: now,
-            now: now, options: options, checkCancellation: checkCancellation)
+        // refresh() already throttles polling. An explicit request or a file
+        // change must inspect the inventory even when the last scan was recent.
+        // Unchanged files still use the incremental per-file cache.
+        options.refreshMinIntervalSeconds = 0
+        return try CostUsageScanner.loadClaudeDaily(provider: .claude, range: .init(since: start, until: now),
+            now: now, options: options, output: .reportAndDetails,
+            acceptingDeferredFiles: acceptingDeferredFiles, checkCancellation: checkCancellation)
     }
 
     func switchAccount(_ number: Int) {

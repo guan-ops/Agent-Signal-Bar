@@ -3,6 +3,177 @@ import XCTest
 @testable import AgentSignalLight
 
 final class ClaudeParityTests: XCTestCase {
+    func testClaudeProjectHeaderSkipsOtherSessionsAndInvalidPaths() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("claude-project-\(UUID()).jsonl")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let records = [
+            "", "{truncated",
+            #"{"sessionId":"other","cwd":"/another/project"}"#,
+            #"{"sessionId":"target","cwd":"relative/path"}"#,
+            #"{"sessionId":"target","cwd":"/bad\u0000path"}"#,
+            #"{"session_id":"target","cwd":"/project/中文/../work folder"}"#,
+            #"{"sessionId":"target","cwd":"/late"}"#
+        ]
+        try Data(records.joined(separator: "\r\n").utf8).write(to: file)
+        XCTAssertEqual(ClaudeProjectHeader.read(file.path, "target"), "/project/work folder")
+        XCTAssertEqual(ClaudeProjectHeader.read(file.path, nil), "/another/project")
+        XCTAssertNil(ClaudeProjectHeader.read(file.path, "absent"))
+    }
+
+    func testClaudeHistorySnapshotGroupsNestedSessionProjectsOnColdAndWarmReads() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("claude-projects-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let projects = root.appendingPathComponent("projects")
+        let cache = root.appendingPathComponent("cache")
+        try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
+        let now = Date()
+        let timestamp = ISO8601DateFormatter().string(from: now)
+        // Lower-priority IDs deliberately refer to a later session in the same file.
+        let cases: [(id: String, fields: [String: Any], tokens: Int)] = [
+            ("top", ["sessionId": "top", "session_id": "snake", "metadata": ["sessionId": "meta"]], 10),
+            ("snake", ["session_id": "snake", "metadata": ["sessionId": "meta"]], 20),
+            ("meta", ["metadata": ["sessionId": "meta"]], 30),
+            ("inner", [:], 40)
+        ]
+        var data = Data(" \r\n\r\n".utf8)
+        for item in cases {
+            var record = item.fields
+            record["type"] = "assistant"
+            record["timestamp"] = timestamp
+            record["cwd"] = "/fixture/\(item.id)"
+            record["requestId"] = item.id
+            record["message"] = ["id": item.id, "model": "claude-sonnet-4-6",
+                                 "metadata": ["sessionId": "inner"], "usage": ["input_tokens": item.tokens]] as [String: Any]
+            data.append(try JSONSerialization.data(withJSONObject: record))
+            data.append(contentsOf: [13, 10])
+        }
+        try data.write(to: projects.appendingPathComponent("mixed.jsonl"))
+        for _ in 0..<2 {
+            let snapshot = try ClaudeSupportModel.scanHistorySnapshot(roots: [projects], cacheRoot: cache, now: now)
+            XCTAssertEqual(snapshot.report.summary?.totalTokens, 100)
+            let details = try XCTUnwrap(snapshot.details)
+            XCTAssertEqual(details.sessions.count, cases.count)
+            XCTAssertEqual(details.projects.count, cases.count)
+            for item in cases {
+                let session = try XCTUnwrap(details.sessions.first { $0.id == item.id })
+                XCTAssertEqual(session.projectPath, "/fixture/\(item.id)")
+                XCTAssertEqual(session.totalTokens, item.tokens)
+                XCTAssertEqual(details.projects.first { $0.path == session.projectPath }?.totalTokens, item.tokens)
+            }
+        }
+    }
+
+    func testClaudeAnonymousProjectIsolationAndBlankIDCacheRecovery() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("claude-anonymous-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let projects = root.appendingPathComponent("projects")
+        let cache = root.appendingPathComponent("cache")
+        try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
+        let file = projects.appendingPathComponent("mixed.jsonl")
+        let now = Date()
+        let stamp = ISO8601DateFormatter().string(from: now)
+        let records = """
+        {"type":"assistant","timestamp":"\(stamp)","sessionId":"one","cwd":"/fixture/A","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":100}}}
+        {"type":"assistant","timestamp":"\(stamp)","cwd":"/fixture/B","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":200}}}
+        {"type":"assistant","timestamp":"\(stamp)","sessionId":"   ","metadata":{"sessionId":"two"},"cwd":"/fixture/D","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":300}}}
+        """ + "\n"
+        func verify(_ anonymous: String?) throws {
+            let result = try ClaudeSupportModel.scanHistorySnapshot(roots: [projects], cacheRoot: cache, now: now)
+            let sessions = try XCTUnwrap(result.details?.sessions)
+            XCTAssertEqual(result.report.summary?.totalTokens, 600)
+            XCTAssertEqual(sessions.count, 3)
+            XCTAssertEqual(sessions.first { $0.id == "one" }?.projectPath, "/fixture/A")
+            XCTAssertEqual(sessions.first { $0.id == "two" }?.projectPath, "/fixture/D")
+            let row = try XCTUnwrap(sessions.first { $0.id.hasSuffix("/mixed.jsonl") })
+            XCTAssertEqual(row.projectPath, anonymous)
+            XCTAssertEqual(row.totalTokens, 200)
+        }
+        try Data(records.utf8).write(to: file)
+        XCTAssertEqual(ClaudeProjectHeader.read(file.path, nil), "/fixture/A")
+        try verify("/fixture/B")
+        try verify("/fixture/B")
+
+        // Recreate an older, metadata-matching disk cache with a blank ID.
+        let url = CostUsageCacheIO.cacheFileURL(provider: .claude, cacheRoot: cache)
+        let current = try String(contentsOf: url, encoding: .utf8)
+        let legacy = current.replacingOccurrences(of: #""sessionId":"two""#, with: #""sessionId":"   ""#)
+        XCTAssertNotEqual(legacy, current)
+        var oldCache = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(legacy.utf8)) as? [String: Any])
+        XCTAssertEqual(oldCache.removeValue(forKey: "claudeSessionIdentityVersion") as? Int, 1)
+        try JSONSerialization.data(withJSONObject: oldCache).write(to: url)
+        try verify("/fixture/B")
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains(#""sessionId":"two""#))
+
+        try Data(records.replacingOccurrences(of: "/fixture/B", with: "/fixture/C").utf8).write(to: file)
+        try verify("/fixture/C")
+        try verify("/fixture/C")
+        try Data(records.replacingOccurrences(of: "/fixture/B", with: "relative").utf8).write(to: file)
+        try verify(nil)
+        XCTAssertEqual(ClaudeProjectHeader.sessionID(in: ["sessionId": " keep ", "session_id": "x"]), " keep ")
+        XCTAssertEqual(ClaudeProjectHeader.sessionID(in: ["sessionId": "", "session_id": " \t",
+            "metadata": ["sessionId": "\n"], "message": ["metadata": ["sessionId": "nested"]]]), "nested")
+    }
+
+    func testClaudeProjectHeaderAcceptsUnterminatedLastRecordOnlyInsideReadLimit() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("claude-limit-\(UUID()).jsonl")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let tail = Data(#"{"sessionId":"target","cwd":"/project/end"}"#.utf8)
+        let padding = Data(repeating: 32, count: 65_536 - tail.count - 1)
+        try (padding + Data([10]) + tail).write(to: file)
+        XCTAssertEqual(ClaudeProjectHeader.read(file.path, "target"), "/project/end")
+        try (padding + Data([32, 10]) + tail).write(to: file)
+        XCTAssertNil(ClaudeProjectHeader.read(file.path, "target"))
+        try Data().write(to: file)
+        XCTAssertNil(ClaudeProjectHeader.read(file.path, nil))
+    }
+
+    func testLocalizedUsageLabelsDoNotUseLayoutAsLanguageOrLightThemeAsEffect() {
+        let names: [AppLanguage: String] = [
+            .zhHans: "用量", .zhHant: "用量", .english: "Usage", .japanese: "使用量",
+            .korean: "사용량", .spanish: "Uso", .french: "Consommation", .german: "Nutzung", .portuguese: "Uso"
+        ]
+        for (language, name) in names {
+            XCTAssertEqual(language.localizedText("用量", "Usage"), name)
+            XCTAssertNotEqual(language.localizedText("灯效", "Effects"), language.localizedText("浅色", "Light"))
+            if language != .english {
+                XCTAssertNotEqual(language.localizedText("今日 · 本机", "Today · This Mac"), "Today · This Mac")
+                XCTAssertNotEqual(language.localizedText("近 30 天", "Last 30 days"), "Last 30 days")
+            }
+        }
+        XCTAssertEqual(AppLanguage.korean.localizedText("今日 · 本机", "Today · This Mac"), "오늘 · 이 Mac")
+    }
+
+    func testHistoryRefreshSeesAppendRewriteAndRemovalWithinOneSecond() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("asb-claude-fresh-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let projects = root.appendingPathComponent("projects")
+        let cache = root.appendingPathComponent("cache")
+        try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
+        let log = projects.appendingPathComponent("session.jsonl")
+        let now = Date()
+        let timestamp = ISO8601DateFormatter().string(from: now)
+        func row(_ id: Int, _ input: Int) -> Data {
+            let text = """
+            {"type": "assistant","timestamp":"\(timestamp)","sessionId":"fixture","requestId":"r\(id)","message":{"id":"m\(id)","model":"claude-sonnet-4-6","usage":{"input_tokens":\(input),"output_tokens":20}}}
+            """
+            return Data((text + "\n").utf8)
+        }
+        func tokens() throws -> Int {
+            try ClaudeSupportModel.scanHistory(roots: [projects], cacheRoot: cache, now: now).summary?.totalTokens ?? 0
+        }
+        try row(1, 100).write(to: log)
+        XCTAssertEqual(try tokens(), 120)
+        let handle = try FileHandle(forWritingTo: log)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: row(2, 200))
+        try handle.close()
+        XCTAssertEqual(try tokens(), 340)
+        try row(1, 300).write(to: log, options: .atomic)
+        XCTAssertEqual(try tokens(), 320)
+        try FileManager.default.removeItem(at: log)
+        XCTAssertEqual(try tokens(), 0)
+    }
+
     func testHistoryAcceptsJSONWhitespaceAndRebuildsLegacyEmptyCache() throws {
         let root = URL(fileURLWithPath: "/private/tmp/claude-whitespace-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

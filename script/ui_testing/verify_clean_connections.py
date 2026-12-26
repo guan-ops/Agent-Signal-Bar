@@ -60,10 +60,11 @@ for mode in ['environment', 'saved-selection']:
     env = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'TMPDIR': str(f), 'CFFIXED_USER_HOME': str(f),
         'CODEX_HOME': str(custom), 'AGENT_SIGNAL_LIGHT_STATE_FILE': str(state),
         'AGENT_SIGNAL_LIGHT_STATUS_ITEM_HEALTH_FILE': str(health)}
+    # Pass typed property-list values. UserDefaults.object(forKey:) reads YES/NO as strings.
     launch = ['/usr/bin/sandbox-exec', '-f', str(profile), str(app/'Contents/MacOS/AgentSignalLight'),
         '-settingsPreferenceDefaultsVersion', '1', '-codexOpenAICookieMode', 'off',
-        '-appLanguage', 'en', '-isDebugFileLoggingEnabled', 'NO', '-isFloatingSignalSoundEnabled', 'NO',
-        '-isFloatingSignalEnabled', 'YES', '-isCodexDesktopMonitoringEnabled', 'YES']
+        '-appLanguage', 'en', '-isDebugFileLoggingEnabled', '<false/>', '-isFloatingSignalSoundEnabled', '<false/>',
+        '-isFloatingSignalEnabled', '<true/>', '-isCodexDesktopMonitoringEnabled', '<true/>']
     if mode == 'saved-selection': launch += ['-codexActivityDataDirectory', str(selected)]
     if args.interactive and mode == 'saved-selection': launch += ['--debug-window']
     log = (f/'runtime.log').open('w')
@@ -82,7 +83,9 @@ for mode in ['environment', 'saved-selection']:
         record(mode+' '+label, False, health=data, process_exit=proc.poll())
     try:
         await_health('startup missing-directory message', lambda h: h['aggregate']=='idle' and 'No session directory' in h.get('codex_connection',''))
-        record(mode+' directory selection', json.loads(health.read_text())['codex_data_directory']==str(selected))
+        startup = json.loads(health.read_text())
+        record(mode+' directory selection', startup['codex_data_directory']==str(selected))
+        record(mode+' sound disabled for test', startup.get('floating_sound_enabled') is False)
         denied = isolated(['/usr/bin/python3', '--version'], env)
         record(mode+' Python execution denied', denied.returncode!=0)
         sessions = selected/'sessions'

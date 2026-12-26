@@ -106,19 +106,33 @@ struct CodexUsageDetails: Equatable, Sendable {
         guard let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else { return nil }
         defer { try? handle.close() }
         var header = Data()
-        while header.count < 1_048_576 {
-            guard let chunk = try? handle.read(upToCount: 4096), !chunk.isEmpty else { break }
+        let limit = CostUsageScanner.codexMaxLineBytes
+        while header.count <= limit + 1 {
+            let chunkSize = header.isEmpty ? 4096 : 64 * 1024
+            guard let chunk = try? handle.read(upToCount: min(chunkSize, limit + 2 - header.count)),
+                  !chunk.isEmpty else { break }
             if let newline = chunk.firstIndex(of: 10) {
                 header.append(chunk[..<newline])
                 break
             }
             header.append(chunk)
         }
-        guard let object = (try? JSONSerialization.jsonObject(with: header)) as? [String: Any],
+        if header.last == 13 { header.removeLast() }
+        guard header.count <= limit,
+              let object = (try? JSONSerialization.jsonObject(with: header)) as? [String: Any],
               object["type"] as? String == "session_meta",
               let payload = object["payload"] as? [String: Any],
-              sessionID == nil || payload["id"] as? String == sessionID,
               let cwd = payload["cwd"] as? String, cwd.hasPrefix("/"), !cwd.contains("\0") else { return nil }
+        // A child rollout can carry its parent's shared session_id next
+        // to its own payload.id. The project belongs to the latter.
+        func IDs(in source: [String: Any], isPayload: Bool) -> [String] {
+            let ownID = (source["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let keys = isPayload && ownID?.isEmpty == false ? ["id", "sessionId"] : ["id", "session_id", "sessionId"]
+            return keys.compactMap { (source[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        let identities = Set(IDs(in: payload, isPayload: true) + IDs(in: object, isPayload: false))
+        guard identities.count <= 1, sessionID == nil || identities.first == sessionID else { return nil }
         return URL(fileURLWithPath: cwd).standardizedFileURL.path
     }
 }

@@ -133,7 +133,6 @@ struct MenuBarPanelView: View {
 
 @MainActor
 private final class MenuBarPanelViewState: ObservableObject {
-    @Published var snapshot: SignalSnapshot
     @Published var lightSnapshot: SignalSnapshot
     @Published var activitySnapshot: SignalSnapshot
     @Published var appTheme: AppTheme
@@ -145,7 +144,6 @@ private final class MenuBarPanelViewState: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     init(model: MenuBarStatusModel) {
-        snapshot = model.displaySnapshot
         lightSnapshot = model.statusBarLightSnapshot
         activitySnapshot = model.activitySnapshot
         appTheme = model.appTheme
@@ -154,15 +152,20 @@ private final class MenuBarPanelViewState: ObservableObject {
         appLanguage = model.appLanguage
         latestCodexResetCredits = model.latestCodexResetCredits
 
-        model.$snapshot
-            .sink { [weak self, weak model] _ in
-                guard let model else { return }
-                self?.refreshSnapshots(from: model)
-            }
-            .store(in: &cancellables)
-
-        model.$desktopAppSessions
-            .sink { [weak self, weak model] _ in
+        // Derive both cards from the same committed model state. @Published
+        // subscribers run in willSet, and one UI action can update several fields.
+        let changes: [AnyPublisher<Void, Never>] = [
+            model.$snapshot.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$desktopAppSessions.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$signalLightAgentScopes.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$signalLightAgentSelectionMode.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$isSignalLightIdleFallbackEnabled.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$statusLightOverride.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$isMonitoringPaused.dropFirst().map { _ in () }.eraseToAnyPublisher()
+        ]
+        Publishers.MergeMany(changes)
+            .debounce(for: .zero, scheduler: DispatchQueue.main)
+            .sink { [weak self, weak model] in
                 guard let model else { return }
                 self?.refreshSnapshots(from: model)
             }
@@ -170,27 +173,6 @@ private final class MenuBarPanelViewState: ObservableObject {
 
         Timer.publish(every: 1, on: .main, in: .common)
             .autoconnect()
-            .sink { [weak self, weak model] _ in
-                guard let model else { return }
-                self?.refreshSnapshots(from: model)
-            }
-            .store(in: &cancellables)
-
-        model.$signalLightAgentScopes
-            .sink { [weak self, weak model] _ in
-                guard let model else { return }
-                self?.refreshSnapshots(from: model)
-            }
-            .store(in: &cancellables)
-
-        model.$signalLightAgentSelectionMode
-            .sink { [weak self, weak model] _ in
-                guard let model else { return }
-                self?.refreshSnapshots(from: model)
-            }
-            .store(in: &cancellables)
-
-        model.$statusLightOverride
             .sink { [weak self, weak model] _ in
                 guard let model else { return }
                 self?.refreshSnapshots(from: model)
@@ -206,10 +188,8 @@ private final class MenuBarPanelViewState: ObservableObject {
 
         model.$isMonitoringPaused
             .removeDuplicates()
-            .sink { [weak self, weak model] isMonitoringPaused in
+            .sink { [weak self] isMonitoringPaused in
                 self?.isMonitoringPaused = isMonitoringPaused
-                guard let model else { return }
-                self?.refreshSnapshots(from: model)
             }
             .store(in: &cancellables)
 
@@ -236,7 +216,6 @@ private final class MenuBarPanelViewState: ObservableObject {
     }
 
     private func refreshSnapshots(from model: MenuBarStatusModel) {
-        snapshot = model.displaySnapshot
         lightSnapshot = model.statusBarLightSnapshot
         activitySnapshot = model.activitySnapshot
     }
@@ -304,7 +283,7 @@ private struct SessionRowView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: ASB.Space.xs)
-            Text(session.updatedAt.formatted(date: .omitted, time: .shortened))
+            Text(model.localizedTimeString(for: session.updatedAt))
                 .font(ASB.Typeface.caption)
                 .foregroundStyle(.secondary)
         }

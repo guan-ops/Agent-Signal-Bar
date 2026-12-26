@@ -24,9 +24,8 @@
 namespace asb::codexauth {
 namespace {
 
-// Every load-modify-save of codex-accounts.json and the secret copies: a token refresh writes
-// back from a worker thread while the account buttons change the list on the UI thread, and
-// QSaveFile makes each write atomic but cannot stop one from overwriting the other's update.
+// Serialize this app's writes to the account list, saved secrets and active login.
+// A token refresh can write from a worker thread while an account button changes the login.
 // Recursive: switchTo and addFromFile call store.
 QRecursiveMutex &accountsLock() {
     static QRecursiveMutex lock;
@@ -56,6 +55,13 @@ QByteArray readAll(const QString &path, bool *exists = nullptr) {
     if (exists) *exists = file.exists();
     if (!file.open(QIODevice::ReadOnly)) return QByteArray();
     return file.readAll();
+}
+
+QString loginKey(const QByteArray &data) {
+    const auto credentials = parseCredentials(data);
+    if (!credentials || credentials->apiKey) return {};
+    return fingerprint(QJsonDocument(QJsonArray{credentials->accessToken, credentials->refreshToken})
+                           .toJson(QJsonDocument::Compact));
 }
 
 } // namespace
@@ -117,10 +123,10 @@ std::optional<Credentials> parseCredentials(const QByteArray &authJson) {
     if (c.accessToken.isEmpty()) return std::nullopt;
     c.refreshToken = firstString({tokens.value("refresh_token"), tokens.value("refreshToken")});
     c.idToken = firstString({tokens.value("id_token"), tokens.value("idToken")});
-    c.accountId = tokens.value("account_id").toString().trimmed();
-    const QJsonObject payload = jwtPayload(c.idToken);
-    c.email = firstString({payload.value("email"), payload.value("preferred_username"),
-                           payload.value("https://api.openai.com/auth").toObject().value("email")});
+    const auto identity = parseIdentity(authJson);
+    if (!identity) return std::nullopt;
+    c.accountId = identity->accountId;
+    c.email = identity->email;
     const QString last = json.value("last_refresh").toString();
     QDateTime when = QDateTime::fromString(last, Qt::ISODateWithMs);
     if (!when.isValid()) when = QDateTime::fromString(last, Qt::ISODate);
@@ -141,16 +147,20 @@ QByteArray refreshedAuthData(const QByteArray &original, const Credentials &refr
 }
 
 bool replaceIfUnchanged(const QString &path, const QString &expected, const QByteArray &data, QString *error) {
+    const QMutexLocker locker(&accountsLock());
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile file(path); // a temporary file renamed over the original
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size()) {
+        if (error) *error = QStringLiteral("cannot write ") + QDir::toNativeSeparators(path);
+        return false;
+    }
     bool exists = false;
     const QByteArray current = readAll(path, &exists);
-    const bool unchanged = expected.isEmpty() ? !exists : (exists && fingerprint(current) == expected);
-    if (!unchanged) {
+    if (expected.isEmpty() ? exists : (!exists || fingerprint(current) != expected)) {
         if (error) *error = QStringLiteral("auth.json changed meanwhile");
         return false;
     }
-    QDir().mkpath(QFileInfo(path).absolutePath());
-    QSaveFile file(path); // a temporary file renamed over the original
-    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
+    if (!file.commit()) {
         if (error) *error = QStringLiteral("cannot write ") + QDir::toNativeSeparators(path);
         return false;
     }
@@ -196,8 +206,15 @@ bool AccountStore::loadChecked(QList<Account> &accounts, QString *error) const {
         a.kind = o.value("credentialKind").toString();
         a.plan = o.value("planName").toString();
         a.fingerprint = o.value("authFingerprint").toString();
-        a.createdAtMs = qint64(o.value("createdAt").toDouble());
-        a.updatedAtMs = qint64(o.value("updatedAt").toDouble());
+        if (o.contains("replacedLoginKeys") && !o.value("replacedLoginKeys").isArray()) return fail();
+        for (const auto &key : o.value("replacedLoginKeys").toArray()) {
+            if (key.toString().isEmpty()) return fail();
+            a.replacedLoginKeys.append(key.toString());
+        }
+        const QString legacyKey = o.value("replacedLoginKey").toString();
+        if (!legacyKey.isEmpty() && !a.replacedLoginKeys.contains(legacyKey)) a.replacedLoginKeys.append(legacyKey);
+        a.createdAtMs = o.value("createdAt").toInteger();
+        a.updatedAtMs = o.value("updatedAt").toInteger();
         accounts.append(a);
     }
     return true;
@@ -208,6 +225,7 @@ bool AccountStore::save(const QList<Account> &accounts) const {
     for (const Account &a : accounts) {
         list.append(QJsonObject{{"id", a.id}, {"label", a.label}, {"email", a.email}, {"accountID", a.accountId},
                                 {"credentialKind", a.kind}, {"planName", a.plan}, {"authFingerprint", a.fingerprint},
+                                {"replacedLoginKeys", QJsonArray::fromStringList(a.replacedLoginKeys)},
                                 {"createdAt", double(a.createdAtMs)}, {"updatedAt", double(a.updatedAtMs)}});
     }
     QDir().mkpath(m_dir);
@@ -218,10 +236,12 @@ bool AccountStore::save(const QList<Account> &accounts) const {
 
 QList<Account> AccountStore::accounts() const { return load(); }
 
-std::optional<int> AccountStore::match(const QList<Account> &accounts, const Identity &identity, const QString &fp) const {
+std::optional<int> AccountStore::match(const QList<Account> &accounts, const Identity &identity, const QByteArray &data) const {
     if (!identity.accountId.isEmpty()) {
         for (int i = 0; i < accounts.size(); ++i) {
-            if (accounts[i].accountId.compare(identity.accountId, Qt::CaseInsensitive) == 0) return i;
+            if (accounts[i].accountId.compare(identity.accountId, Qt::CaseInsensitive) == 0
+                && accounts[i].kind == identity.kind
+                && accounts[i].email.compare(identity.email, Qt::CaseInsensitive) == 0) return i;
         }
     }
     if (identity.accountId.isEmpty() && !identity.email.isEmpty()) {
@@ -231,26 +251,41 @@ std::optional<int> AccountStore::match(const QList<Account> &accounts, const Ide
                 return i;
         }
     }
+    const QString fp = fingerprint(data);
     for (int i = 0; i < accounts.size(); ++i) {
         if (accounts[i].fingerprint == fp) return i;
+    }
+    if (identity.accountId.isEmpty() && identity.email.isEmpty()) {
+        const QString key = loginKey(data);
+        for (int i = 0; !key.isEmpty() && i < accounts.size(); ++i)
+            if (accounts[i].accountId.isEmpty() && accounts[i].email.isEmpty()
+                && accounts[i].replacedLoginKeys.contains(key)) return i;
     }
     return std::nullopt;
 }
 
 std::optional<Account> AccountStore::active() const {
-    const QByteArray data = readAll(m_authPath);
-    const auto identity = parseIdentity(data);
-    if (data.isEmpty() || !identity) return std::nullopt;
+    return active(readAuthData(m_authPath));
+}
+
+std::optional<Account> AccountStore::active(const QByteArray &authData) const {
+    const auto identity = parseIdentity(authData);
+    if (!identity) return std::nullopt;
     const QList<Account> accounts = load();
-    const auto index = match(accounts, *identity, fingerprint(data));
+    const auto index = match(accounts, *identity, authData);
     return index ? std::optional<Account>(accounts.at(*index)) : std::nullopt;
 }
 
 bool AccountStore::currentNeedsSaving() const {
     const QByteArray data = readAll(m_authPath);
     if (!parseCredentials(data)) return false;
-    const auto account = active();
-    return !account || account->fingerprint != fingerprint(data);
+    const auto account = active(data);
+    if (!account) return true;
+    if (account->fingerprint == fingerprint(data)) return false;
+    const QString key = loginKey(data);
+    if (!account->replacedLoginKeys.contains(key)) return true;
+    const auto saved = secret(account->id);
+    return !saved || loginKey(*saved) == key;
 }
 
 std::optional<QByteArray> AccountStore::secret(const QString &id) const { return secrets::readProtected(secretPath(id)); }
@@ -266,8 +301,21 @@ std::optional<QString> AccountStore::store(const QByteArray &data, QString *erro
     if (!loadChecked(accounts, error)) return std::nullopt;
     const QString fp = fingerprint(data);
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const auto index = match(accounts, *identity, fp);
+    const auto index = match(accounts, *identity, data);
     Account account = index ? accounts.at(*index) : Account{};
+    const QString incomingKey = loginKey(data);
+    if (account.replacedLoginKeys.contains(incomingKey)) {
+        const auto saved = secret(account.id);
+        const QString savedKey = saved ? loginKey(*saved) : QString();
+        if (savedKey.isEmpty()) {
+            if (error) *error = QStringLiteral("the saved copy of this account cannot be read");
+            return std::nullopt;
+        }
+        if (savedKey != incomingKey) {
+            // auth.json still contains the superseded login, possibly reserialized by Codex.
+            return account.id;
+        }
+    }
     if (!index) {
         account.id = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
         account.createdAtMs = now;
@@ -350,7 +398,7 @@ bool AccountStore::remove(const QString &id, QString *error) {
     const QByteArray current = readAuthData(m_authPath);
     const QString currentFingerprint = fingerprint(current);
     const auto identity = parseIdentity(current);
-    const auto activeIndex = identity ? match(accounts, *identity, currentFingerprint) : std::nullopt;
+    const auto activeIndex = identity ? match(accounts, *identity, current) : std::nullopt;
     const bool wasActive = activeIndex && accounts.at(*activeIndex).id == id;
     std::optional<QByteArray> next;
     if (wasActive && !remaining.isEmpty()) {
@@ -400,8 +448,13 @@ std::optional<QString> AccountStore::addFromFile(const QString &authPath, QStrin
     QByteArray current;
     if (!keepCurrentLogin(&current, &exists, error)) return std::nullopt;
     const auto id = store(data, error);
-    if (!id || !replaceIfUnchanged(m_authPath, exists ? fingerprint(current) : QString(), data, error))
+    if (!id) return std::nullopt;
+    const auto selected = secret(*id);
+    if (!selected) {
+        if (error) *error = QStringLiteral("the saved copy of this account cannot be read");
         return std::nullopt;
+    }
+    if (!replaceIfUnchanged(m_authPath, exists ? fingerprint(current) : QString(), *selected, error)) return std::nullopt;
     return id;
 }
 
@@ -410,8 +463,19 @@ void AccountStore::persistRefreshed(const QString &oldFingerprint, const QByteAr
     QList<Account> accounts;
     if (!loadChecked(accounts, nullptr)) return;
     for (Account &account : accounts) {
-        if (account.fingerprint != oldFingerprint) continue;
+        if (account.fingerprint != oldFingerprint && account.replacedLoginKeys.isEmpty()) continue;
+        const auto saved = secret(account.id);
+        if (!saved || fingerprint(*saved) != oldFingerprint) continue;
         if (!usableForAccount(data, account)) return;
+        const QString previous = loginKey(*saved);
+        const QString current = loginKey(data);
+        if (!previous.isEmpty() && previous != current) {
+            // Commit the predecessor first. A failed metadata update after the secret write
+            // must not let a later account switch put the old tokens back.
+            if (!account.replacedLoginKeys.contains(previous)) account.replacedLoginKeys.append(previous);
+            account.replacedLoginKeys.removeAll(current);
+            if (!save(accounts)) return;
+        }
         if (!secrets::writeProtected(secretPath(account.id), data)) return;
         account.fingerprint = fingerprint(data);
         account.updatedAtMs = QDateTime::currentMSecsSinceEpoch();

@@ -129,7 +129,7 @@ final class AgentSignalLightCoreTests: XCTestCase {
             modelsDevCatalog: emptyCatalog
         ))
 
-        XCTAssertEqual(sol, 9.56, accuracy: 0.000_001)
+        XCTAssertEqual(sol, 12.7, accuracy: 0.000_001)
         XCTAssertEqual(terra, 5.08, accuracy: 0.000_001)
         XCTAssertEqual(luna, 0.508, accuracy: 0.000_001)
     }
@@ -154,7 +154,7 @@ final class AgentSignalLightCoreTests: XCTestCase {
             outputTokens: 10_000
         ))
 
-        XCTAssertEqual(sol, 1.056, accuracy: 0.000_001)
+        XCTAssertEqual(sol, 1.42, accuracy: 0.000_001)
         XCTAssertEqual(terra, 0.568, accuracy: 0.000_001)
         XCTAssertEqual(luna, 0.0568, accuracy: 0.000_001)
     }
@@ -201,9 +201,9 @@ final class AgentSignalLightCoreTests: XCTestCase {
 
         let totalCost = try XCTUnwrap(report.summary?.totalCostUSD)
         let modelCost = try XCTUnwrap(report.data.first?.modelBreakdowns?.first?.costUSD)
-        XCTAssertEqual(totalCost, 9.56, accuracy: 0.000_001)
+        XCTAssertEqual(totalCost, 12.7, accuracy: 0.000_001)
         XCTAssertEqual(report.data.first?.modelBreakdowns?.first?.modelName, "gpt-5.6-sol")
-        XCTAssertEqual(modelCost, 9.56, accuracy: 0.000_001)
+        XCTAssertEqual(modelCost, 12.7, accuracy: 0.000_001)
     }
 
     func testClaudeScanReturnsFreshReportWhenCacheSaveFails() throws {
@@ -7832,6 +7832,93 @@ final class AgentSignalLightCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testPausedProviderDetailsIgnoreInFlightProbesAndDoNotStartMore() async throws {
+        let fixture = try makeTemporaryStore()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let date = Date()
+        let cli = BlockingFirstCodexCLIStatusProbe(statuses: [
+            .init(versionText: "before-pause", checkedAt: date),
+            .init(versionText: "after-resume", checkedAt: date),
+        ])
+        defer { cli.releaseFirstProbe() }
+        let model = MenuBarStatusModel(
+            store: fixture.store,
+            codexAccountManager: EmptyCodexAccountManager(),
+            codexUsageSnapshotStore: .init(fileURL: fixture.directory.appendingPathComponent("usage.json")),
+            codexCLIStatusProbe: cli,
+            codexRPCStatusProbe: SequencedCodexRPCStatusProbe(statuses: [
+                .init(accountEmail: nil, accountPlanName: nil, rateLimitPlanName: nil, checkedAt: date),
+            ]),
+            codexServiceStatusFetcher: SequencedCodexServiceStatusFetcher(statuses: [
+                .init(indicator: .none, description: "test", updatedAt: date),
+            ])
+        )
+        model.isCodexDesktopMonitoringEnabled = false
+        model.refreshCodexProviderDetails()
+        let started = await Task.detached { cli.waitUntilFirstProbeStarts(seconds: 2) }.value
+        XCTAssertTrue(started)
+        model.setMonitoringPaused(true)
+        XCTAssertFalse(model.isCodexProviderDetailsLoading)
+        model.refreshCodexProviderDetails(force: true)
+        XCTAssertFalse(model.isCodexProviderDetailsLoading)
+        cli.releaseFirstProbe()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(cli.probeCount, 1)
+        XCTAssertNil(model.codexProviderDetailsCheckedAt)
+        XCTAssertNil(model.codexCLIVersionText)
+        model.setMonitoringPaused(false)
+        model.refreshCodexProviderDetails()
+        for _ in 0..<200 where model.isCodexProviderDetailsLoading {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(cli.probeCount, 2)
+        XCTAssertEqual(model.codexCLIVersionText, "after-resume")
+    }
+
+    @MainActor
+    func testNonForcedRefreshRollsProjectDetailsOverAtLocalMidnight() async throws {
+        let fixture = try makeTemporaryStore()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let today = Calendar.current.startOfDay(for: Date())
+        let oldest = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -30, to: today))
+        let clock = TestDateClock(today.addingTimeInterval(-15))
+        let scanner = ControlledCodexTokenActivityScanner(
+            cachedDays: { _ in nil },
+            scannedResultsByCall: { now, _ in
+                let row = CodexUsageDetails.Session(id: "expires", projectPath: "/tmp/fixture", lastActivity: oldest,
+                    inputTokens: 80, cachedTokens: 0, outputTokens: 20, totalTokens: 100,
+                    costUSD: 1, hasUnpricedUsage: false, models: ["gpt-5.5"])
+                return CodexTokenActivityScanResult(
+                    days: now < today ? [.init(day: oldest, totalTokens: 100, estimatedCostUSD: 1)] : [],
+                    watermarks: [],
+                    details: .init(sessions: now < today ? [row] : [], updatedAt: now)
+                )
+            }
+        )
+        let model = MenuBarStatusModel(
+            store: fixture.store,
+            codexAccountManager: EmptyCodexAccountManager(),
+            codexUsageSnapshotStore: .init(fileURL: fixture.directory.appendingPathComponent("usage.json")),
+            codexTokenActivityScanner: scanner,
+            nowProvider: { clock.now() }
+        )
+        model.isCodexDesktopMonitoringEnabled = true
+        model.isFloatingSignalEnabled = false
+        for expectedCount in [1, 0] {
+            scanner.finishScan()
+            model.refreshTokenActivityIfNeeded()
+            for _ in 0..<200 where model.isTokenActivityLoading { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(model.tokenActivityDetails?.sessions.count, expectedCount)
+            XCTAssertEqual(model.tokenActivityDisplayTotal(for: .last30Days, now: clock.now()), expectedCount * 100)
+            clock.advance(by: 20)
+        }
+        model.refreshTokenActivityIfNeeded()
+        XCTAssertEqual(scanner.scanCallCount, 2)
+        XCTAssertFalse(model.isTokenActivityLoading, "Consecutive same-day refreshes should still be coalesced")
+        scanner.finishScan()
+    }
+
+    @MainActor
     func testInFlightScanCrossingMidnightRetriesWithoutMovingPendingUsage() async throws {
         let fixture = try makeTemporaryStore()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
@@ -8078,7 +8165,9 @@ final class AgentSignalLightCoreTests: XCTestCase {
         let meta = #"{"timestamp":"\#(isoTimestamp(yesterdayEventAt))","type":"session_meta","payload":{"id":"\#(sessionID)","originator":"Codex Desktop"}}"#
         let yesterdayLine = #"{"timestamp":"\#(isoTimestamp(yesterdayEventAt))","type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":258400,"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":0,"total_tokens":100},"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":0,"total_tokens":100}}}}"#
         let todayLine = #"{"timestamp":"\#(isoTimestamp(todayEventAt))","type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":258400,"total_token_usage":{"input_tokens":150,"cached_input_tokens":0,"output_tokens":0,"total_tokens":150},"last_token_usage":{"input_tokens":50,"cached_input_tokens":0,"output_tokens":0,"total_tokens":50}}}}"#
-        try [meta, yesterdayLine].joined(separator: "\n").appending("\n")
+        // An incremental scan can only price today's append if yesterday identified the model.
+        let context = #"{"timestamp":"\#(isoTimestamp(yesterdayEventAt))","type":"turn_context","payload":{"model":"gpt-5"}}"#
+        try [meta, context, yesterdayLine].joined(separator: "\n").appending("\n")
             .write(to: sessionURL, atomically: true, encoding: .utf8)
 
         let productionScanner = CodexTokenActivityScanner(
@@ -10481,6 +10570,63 @@ final class AgentSignalLightCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testDynamicMessagesLocalizeBeforeInsertingUserValues() {
+        let model = makeMenuBarStatusModel()
+        let path = "/tmp/a%2/日志 %1.log"
+        model.appLanguage = .english
+        XCTAssertEqual(model.formattedText("", "%2 — %1 — %2", path, "B"), "B — " + path + " — B")
+        for language in [AppLanguage.zhHant, .japanese, .korean, .spanish, .french, .german, .portuguese] {
+            model.appLanguage = language
+            let detail = model.formattedText("", "Writes logs to %1 for debugging.", path)
+            XCTAssertTrue(detail.contains(path))
+            XCTAssertFalse(detail.contains("Writes logs"))
+            let progress = model.formattedText("", "Checked %1/%2 files", "7", "17")
+            XCTAssertTrue(progress.contains("7") && progress.contains("17"))
+            XCTAssertFalse(progress.contains("Checked") || progress.contains("%"))
+            let message = model.localizedClaudeText(ClaudeSupportModel.missingCLIMessage)
+            XCTAssertTrue(message.contains(ClaudeSupportModel.installCommand))
+            XCTAssertFalse(message.contains("Install it yourself") || message.contains("%1"))
+            XCTAssertFalse(model.localizedClaudeText(ClaudeSupportError.loginRequired.message).contains("Sign in to Claude Code"))
+        }
+    }
+
+    @MainActor
+    func testQuotaWindowDurationLabelsUseLocalizedTemplates() {
+        let model = makeMenuBarStatusModel()
+        let samples: [(AppLanguage, [String])] = [
+            (.zhHans, ["1 分钟", "30 分钟", "1 小时", "3 小时", "5 小时", "1 天", "2 天", "一周", "30 天"]),
+            (.zhHant, ["1 分鐘", "30 分鐘", "1 小時", "3 小時", "5 小時", "1 天", "2 天", "一週", "30 天"]),
+            (.english, ["1 minute", "30 minutes", "1 hour", "3 hours", "5 hours", "1d", "2d", "1 week", "30d"]),
+            (.japanese, ["1分", "30分", "1時間", "3時間", "5時間", "1日間", "2日間", "1週間", "30日間"]),
+            (.korean, ["1분", "30분", "1시간", "3시간", "5시간", "1일", "2일", "1주", "30일"]),
+            (.spanish, ["1 minuto", "30 minutos", "1 hora", "3 horas", "5 horas", "1 d", "2 d", "1 semana", "30 d"]),
+            (.french, ["1 minute", "30 minutes", "1 heure", "3 heures", "5 heures", "1 j", "2 j", "1 semaine", "30 j"]),
+            (.german, ["1 Minute", "30 Minuten", "1 Stunde", "3 Stunden", "5 Stunden", "1 T.", "2 T.", "1 Woche", "30 T."]),
+            (.portuguese, ["1 minuto", "30 minutos", "1 hora", "3 horas", "5 horas", "1 d", "2 d", "1 semana", "30 d"])
+        ]
+        let durations = [1, 30, 60, 180, 300, 1_440, 2_880, 10_080, 43_200]
+        for (language, labels) in samples {
+            model.appLanguage = language
+            for (minutes, label) in zip(durations, labels) {
+                let window = AgentQuotaWindowStatus(remainingPercent: 95, usedPercent: 5, windowMinutes: minutes)
+                let quota = AgentQuotaStatus(remainingPercent: 95, windowMinutes: minutes,
+                                             updatedAt: Date(timeIntervalSince1970: 0), primary: window)
+                let slot: FloatingSignalQuotaBadgeWindow = minutes == 10_080 ? .weekly : .fiveHours
+                XCTAssertEqual(model.displayName(for: window, fallback: slot), label)
+                XCTAssertEqual(model.quotaWindowTitle(for: slot, quota: quota), label)
+                XCTAssertEqual(model.quotaTitleLine(for: slot, quota: quota), label + " · " + model.quotaRemainingText(95))
+            }
+            for minutes in [nil, 0, -1] as [Int?] {
+                let window = AgentQuotaWindowStatus(remainingPercent: 95, usedPercent: 5, windowMinutes: minutes)
+                XCTAssertEqual(model.displayName(for: window, fallback: .fiveHours), labels[4])
+                XCTAssertEqual(model.displayName(for: window, fallback: .weekly), labels[7])
+            }
+            XCTAssertEqual(model.displayName(for: nil, fallback: .fiveHours), labels[4])
+            XCTAssertEqual(model.displayName(for: nil, fallback: .weekly), labels[7])
+        }
+    }
+
+    @MainActor
     func testWeeklyOnlyQuotaUsesOneWeeklyBadgeWindow() {
         let model = makeMenuBarStatusModel()
         model.appLanguage = .zhHans
@@ -10847,6 +10993,20 @@ final class AgentSignalLightCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testResetInventoryDistinguishesMissingDetailsFromAnExpiredCredit() throws {
+        let model = makeMenuBarStatusModel()
+        model.appLanguage = .english
+        let now = Date(timeIntervalSince1970: 1_781_726_400)
+        let missing = CodexRateLimitResetCreditsSnapshot(credits: [], availableCount: 8, updatedAt: now)
+        let count = try XCTUnwrap(model.codexResetCreditsPresentation(for: missing, now: now))
+        XCTAssertEqual(count.availableText, "8 available")
+        XCTAssertEqual(count.expirySummaryText, "Details unavailable")
+        let expired = CodexRateLimitResetCredit(status: .available, grantedAt: now.addingTimeInterval(-300), expiresAt: now)
+        let listed = CodexRateLimitResetCreditsSnapshot(credits: [expired], availableCount: 8, updatedAt: now)
+        XCTAssertEqual(model.codexResetCreditsPresentation(for: listed, now: now)?.availableText, "0 available")
+    }
+
+    @MainActor
     func testCodexResetCreditsPresentationUsesCompactLayout() throws {
         let model = makeMenuBarStatusModel()
         model.appLanguage = .zhHans
@@ -10878,10 +11038,96 @@ final class AgentSignalLightCoreTests: XCTestCase {
 
         XCTAssertEqual(model.compactTokenCountText(6_500_000_000), "65.00亿")
         XCTAssertEqual(model.compactTokenCountText(12_345), "1.23万")
+        model.appLanguage = .zhHant
+        XCTAssertEqual(model.compactTokenCountText(6_500_000_000), "65.00億")
+        XCTAssertEqual(model.compactTokenCountText(12_345), "1.23萬")
 
         model.appLanguage = .english
         XCTAssertEqual(model.compactTokenCountText(1_234_567_890), "1.23B")
         XCTAssertEqual(model.compactTokenCountText(1_234), "1.23K")
+    }
+
+    @MainActor
+    func testCompactTokenCountsRoundHalfUpAndCarryAcrossUnits() {
+        let model = makeMenuBarStatusModel()
+        model.appLanguage = .zhHans
+        XCTAssertEqual(model.compactTokenCountText(nil), "--")
+        XCTAssertEqual(model.compactTokenCountText(7), "7")
+        XCTAssertEqual(model.compactTokenCountText(9_999), "9,999")
+        XCTAssertEqual(model.compactTokenCountText(10_049), "1.00万")
+        XCTAssertEqual(model.compactTokenCountText(10_050), "1.01万")
+        XCTAssertEqual(model.compactTokenCountText(8_155_250), "815.53万")
+        XCTAssertEqual(model.compactTokenCountText(8_155_350), "815.54万")
+        XCTAssertEqual(model.compactTokenCountText(99_999_949), "9,999.99万")
+        XCTAssertEqual(model.compactTokenCountText(99_999_950), "1.00亿")
+        XCTAssertEqual(model.compactTokenCountText(100_500_000), "1.01亿")
+        XCTAssertEqual(model.compactTokenCountText(.max), "92,233,720,368.55亿")
+        model.appLanguage = .zhHant
+        XCTAssertEqual(model.compactTokenCountText(8_155_350), "815.54萬")
+        XCTAssertEqual(model.compactTokenCountText(99_999_950), "1.00億")
+
+        model.appLanguage = .english
+        XCTAssertEqual(model.compactTokenCountText(999), "999")
+        XCTAssertEqual(model.compactTokenCountText(1_005), "1.01K")
+        XCTAssertEqual(model.compactTokenCountText(999_994), "999.99K")
+        XCTAssertEqual(model.compactTokenCountText(999_995), "1.00M")
+        XCTAssertEqual(model.compactTokenCountText(1_005_000), "1.01M")
+        XCTAssertEqual(model.compactTokenCountText(999_994_999), "999.99M")
+        XCTAssertEqual(model.compactTokenCountText(999_995_000), "1.00B")
+        XCTAssertEqual(model.compactTokenCountText(1_005_000_000), "1.01B")
+        XCTAssertEqual(model.compactTokenCountText(.max), "9,223,372,036.85B")
+        XCTAssertEqual(model.tokenCountText(.max), "9,223,372,036,854,775,807")
+        XCTAssertEqual(model.compactTokenCountText(.min), model.tokenCountText(.min))
+
+        XCTAssertEqual(model.compactTokenBadgeText(nil), "--")
+        XCTAssertEqual(model.compactTokenBadgeText(.min), "0")
+        XCTAssertEqual(model.compactTokenBadgeText(7), "7")
+        XCTAssertEqual(model.compactTokenBadgeText(999), "999")
+        XCTAssertEqual(model.compactTokenBadgeText(1_049), "1K")
+        XCTAssertEqual(model.compactTokenBadgeText(1_050), "1.1K")
+        XCTAssertEqual(model.compactTokenBadgeText(9_950), "10K")
+        XCTAssertEqual(model.compactTokenBadgeText(10_500), "11K")
+        XCTAssertEqual(model.compactTokenBadgeText(999_499), "999K")
+        XCTAssertEqual(model.compactTokenBadgeText(999_500), "1M")
+        XCTAssertEqual(model.compactTokenBadgeText(999_500_000), "1B")
+        XCTAssertEqual(model.compactTokenBadgeText(.max), "9,223,372,037B")
+        model.appLanguage = .french
+        XCTAssertEqual(model.compactTokenCountText(1_005), "1,01K")
+        XCTAssertEqual(model.compactTokenBadgeText(1_050), "1,1K")
+    }
+
+    @MainActor
+    func testHidingDebugRestoresLiveLightAndClaudeProbeOnlyReloadsLocalActivity() async throws {
+        let fixture = try makeTemporaryStore()
+        let suite = "asb-debug-controls-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+        defaults.set(false, forKey: "isDebugFileLoggingEnabled")
+        defaults.set(true, forKey: "isClaudeDesktopMonitoringEnabled")
+        let model = MenuBarStatusModel(store: fixture.store, userDefaults: defaults, startsMonitoring: false,
+            codexAccountManager: EmptyCodexAccountManager(),
+            codexUsageSnapshotStore: .init(fileURL: fixture.directory.appendingPathComponent("usage.json")),
+            performsAccountSwitchBackgroundRefreshes: false)
+        model.setDebugSettingsVisible(true)
+        model.setLightDebugModeEnabled(true)
+        model.setDebugLight(signal: .blocked)
+        XCTAssertNotNil(model.statusLightOverride)
+        model.setDebugSettingsVisible(false)
+        XCTAssertNil(model.statusLightOverride)
+        XCTAssertFalse(model.isLightDebugModeEnabled)
+        _ = try fixture.store.applySessionSignal(.working, sessionID: "claude-code:controlled", agent: "claude-code",
+                                                lastEvent: "PreToolUse")
+        model.rerunDebugProbe(provider: "Claude")
+        XCTAssertFalse(model.isCodexProviderDetailsLoading)
+        for _ in 0..<200 where model.snapshot.sessions.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(model.debugProbeLog(provider: "Claude").contains("sessions=1"))
+        XCTAssertNil(model.codexProviderDetailsCheckedAt)
+        model.isMonitoringPaused = true
+        model.rerunDebugProbe(provider: "Codex")
+        XCTAssertFalse(model.isCodexProviderDetailsLoading)
     }
 
     @MainActor
@@ -11448,6 +11694,32 @@ final class AgentSignalLightCoreTests: XCTestCase {
         XCTAssertEqual(stableSnapshotReadCount, 3)
     }
 
+    func testDeferredCodexLogsDeliverApprovalsAndRespectStartupBoundary() throws {
+        let f = try makeTemporaryCodexSessionsRoot()
+        defer { try? FileManager.default.removeItem(at: f.directory) }
+        let now = Date(), stamp = isoTimestamp(now)
+        let waiting = f.sessionsRoot.appendingPathComponent("rollout-waiting.jsonl")
+        let permission = #"{"timestamp":"\#(stamp)","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":{"sandbox_permissions":"require_escalated"}}}"#
+        try (permission + "\n").write(to: waiting, atomically: true, encoding: .utf8)
+        let started = #"{"timestamp":"\#(stamp)","type":"event_msg","payload":{"type":"task_started"}}"# + "\n"
+        for index in 0..<8 {
+            let url = f.sessionsRoot.appendingPathComponent("rollout-busy-\(index).jsonl")
+            try started.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(1)], ofItemAtPath: url.path)
+        }
+        func monitor(replay: Bool) -> CodexDesktopActivityMonitor {
+            CodexDesktopActivityMonitor(sessionsRootURL: f.sessionsRoot, homeDirectory: f.directory, replaysInitialHistory: replay)
+        }
+        let replay = monitor(replay: true)
+        XCTAssertEqual(replay.pollResult(now: now).connection.recentFiles, 8)
+        XCTAssertTrue(replay.poll(now: now).contains { $0.signal == .permissionRequest })
+        let live = monitor(replay: false)
+        XCTAssertTrue(live.poll(now: now).isEmpty)
+        let handle = try FileHandle(forWritingTo: waiting)
+        try handle.seekToEnd(); try handle.write(contentsOf: Data(started.utf8)); try handle.close()
+        XCTAssertEqual(live.poll(now: now).map(\.signal), [.thinking])
+    }
+
     func testCodexDesktopActivityMonitorPureAppendKeepsConfirmedIdentity() throws {
         let fixture = try makeTemporaryCodexSessionsRoot()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
@@ -11511,10 +11783,11 @@ final class AgentSignalLightCoreTests: XCTestCase {
         try handle.close()
         let rewrittenMetadata = CostUsageScanner.codexFileMetadata(fileURL: sessionFile)
 
-        let rewrittenUpdate = try XCTUnwrap(
-            monitor.pollResult(now: now.addingTimeInterval(1)).quotaUpdates.first
-        )
+        let replay = monitor.pollResult(now: now.addingTimeInterval(1))
+        let rewrittenUpdate = try XCTUnwrap(replay.quotaUpdates.first)
         let rewrittenCursor = try XCTUnwrap(rewrittenUpdate.tokenObservationCursor)
+        XCTAssertEqual(replay.rewrittenTokenSources, [rewrittenCursor.sourceID])
+        XCTAssertTrue(monitor.pollResult(now: now.addingTimeInterval(2)).rewrittenTokenSources.isEmpty)
         XCTAssertEqual(rewrittenUpdate.tokenActivityUsage?.effectiveTotalTokens, 900)
         XCTAssertEqual(rewrittenCursor.sourceGeneration, initialCursor.sourceGeneration)
         XCTAssertEqual(rewrittenCursor.sourceGeneration, rewrittenMetadata.fileId)
@@ -16818,6 +17091,7 @@ private final class BlockingFirstCodexCLIStatusProbe: CodexCLIStatusProbing, @un
     private let firstRelease = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var callCount = 0
+    var probeCount: Int { lock.withLock { callCount } }
 
     init(statuses: [CodexCLIStatus]) {
         self.statuses = statuses

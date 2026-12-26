@@ -55,7 +55,7 @@ Window {
     readonly property bool quotaVisible: App.prefs.badgeQuota && !App.paused
         && (!App.liveData || (win.quotaData !== null && (win.quotaData.ready || win.tokenProvider === "claude")))
     readonly property bool tokenVisible: App.prefs.badgeToken && !App.paused && win.tokenUsage !== null
-    // The token badge counts the lamp's agent (isClaudeFloatingUsage): the local scan when live.
+    // Temporary lamp fallback keeps the selected provider. Scripts have no usage entry.
     readonly property string tokenProvider: App.liveData ? (App.usage.floatingProvider || "codex") : "codex"
     readonly property var tokenUsage: App.liveData ? (App.usage[tokenProvider] || null) : Demo.usage(Theme.t)
     function firstFreeCorner(preferred, occupied) {
@@ -576,6 +576,14 @@ Window {
                         secondary: true
                     }
                 }
+                AsbText {
+                    visible: panel.mode === "token" && text.length > 0
+                    text: win.tokenUsage && win.tokenUsage.readFailed ? win.tokenUsage.status : ""
+                    caption: true
+                    color: Theme.toneForeground("caution")
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
                 TokenChoiceRow {
                     visible: panel.mode === "token"
                     windowKey: "today"
@@ -627,13 +635,18 @@ Window {
             AsbText {
                 text: choice.usage ? choice.usage.titleLine : ""
                 strong: true
-                elide: Text.ElideRight
+                elide: Text.ElideNone
+                wrapMode: Text.Wrap
+                Layout.minimumWidth: 0
                 Layout.fillWidth: true
             }
             AsbText {
                 text: choice.usage ? choice.usage.costLine : ""
                 caption: true
                 secondary: true
+                elide: Text.ElideNone
+                wrapMode: Text.Wrap
+                Layout.minimumWidth: 0
                 Layout.fillWidth: true
             }
         }

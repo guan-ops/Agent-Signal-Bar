@@ -113,6 +113,22 @@ final class CostCurrencyTests: XCTestCase {
         }
     }
 
+    func testSameTotalAcrossDifferentBatchSizesRoundsOnceAtTheCurrencyBoundary() async {
+        let store = CostCurrencyStore(defaults: defaults(), fetcher: FixtureCurrencyFetcher([response()]), now: { self.day })
+        let locale = Locale(identifier: "en_US")
+        for (total, expected) in [(0.004999, "0.00"), (0.005, "0.01"), (0.025, "0.03"),
+                                  (1.005, "1.01"), (2.675, "2.68"), (3.025, "3.03")] {
+            for count in [1, 3, 10, 100, 1000, 10000] {
+                let sum = (0..<count).reduce(0.0) { value, _ in value + total / Double(count) }
+                XCTAssertEqual(store.format(sum, locale: locale), "USD " + expected)
+                XCTAssertEqual(store.amount(usd: sum)?.value, sum)
+            }
+        }
+        store.select("JPY")
+        await store.refreshIfNeeded()
+        XCTAssertEqual(store.format(0.75, locale: locale), "JPY 113")
+    }
+
     func testFormattingRespectsCurrencyMinorUnitsAndPartialCosts() async {
         let store = CostCurrencyStore(defaults: defaults(), fetcher: FixtureCurrencyFetcher([response()]), now: { self.day })
         store.select("JPY")

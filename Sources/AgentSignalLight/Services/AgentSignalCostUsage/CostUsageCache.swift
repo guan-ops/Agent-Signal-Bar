@@ -14,9 +14,9 @@ enum CostUsageCacheIO {
     private static func artifactVersion(for provider: UsageProvider) -> Int {
         switch provider {
         case .codex:
-            16
+            17 // Older frontiers may have skipped a long usage or parent record.
         case .claude, .vertexai:
-            6 // Reparse Cowork aliases, requestless deduplication and incomplete proxy rows.
+            9 // Re-read long records and escaped usage keys, including CRLF at the line limit.
         default:
             1
         }
@@ -114,6 +114,9 @@ struct CostUsageCache: Codable {
     var lastScanUnixMs: Int64 = 0
     var scanSinceKey: String?
     var scanUntilKey: String?
+    var claudeProjectRoots: [String]?
+    var claudeProviderFilter: String?
+    var claudeSessionIdentityVersion: Int?
     var codexPricingKey: String?
     var codexPriorityMetadataKey: String?
     var codexPriorityTurnKeys: [String: String]?
@@ -121,6 +124,14 @@ struct CostUsageCache: Codable {
     var codexSessionInventoryComplete: Bool?
     var codexSessionDirectoryFingerprints: [String: Int64]?
     var codexScanWarnings: [CostUsageScanWarning]?
+    /// An unfinished append can still have a verified prefix. A retained
+    /// snapshot from before a rewrite cannot prove a current live observation.
+    struct UnfinishedCodexFile: Codable {
+        let sessionID: String
+        let verifiedPrefix: Bool
+        var oversized: Bool? = nil
+    }
+    var codexUnfinishedFiles: [String: UnfinishedCodexFile]?
     /// Migrate identity decisions without discarding the confirmed usage ledger.
     var codexIdentityPolicyVersion: Int?
     /// These owners depend on revocable no-usage proofs, not byte-equivalent copies.
@@ -165,8 +176,15 @@ struct CostUsageFileUsage: Codable {
     var lastRawTotalsBaseline: CostUsageCodexTotals?
     var hasDivergentTotals: Bool?
     var lastCodexTurnID: String?
+    var codexTierState: CostUsageScanner.CodexTierState?
     var sessionId: String?
     var forkedFromId: String?
+    /// Exact numeric baseline used by this child. Older caches re-evaluate the fork once.
+    struct CodexForkProof: Codable {
+        let cutoff: Date
+        let totals: CostUsageCodexTotals
+    }
+    var codexForkProof: CodexForkProof?
     var sourceGeneration: String?
     /// Stable stat hash including nanosecond mtime and ctime for this source.
     var sourceStatFingerprint: Int64?
@@ -203,6 +221,8 @@ struct CostUsageFileUsage: Codable {
     var codexTurnIDs: [String]?
     var codexRows: [CostUsageScanner.CodexUsageRow]?
     var claudeRows: [CostUsageScanner.ClaudeUsageRow]?
+    /// Retain the warning on a cache hit without repeatedly decoding a large record.
+    var claudeOversizedUsage: Bool?
 }
 
 struct CostUsageTokenEventWatermark: Codable, Equatable {
@@ -212,8 +232,35 @@ struct CostUsageTokenEventWatermark: Codable, Equatable {
     let totalTokens: Int?
 }
 
+struct CodexCounterGaps: Codable {
+    var input = false
+    var cached = false
+    var output = false
+    var deferredCached = 0
+    var isEmpty: Bool { !input && !cached && !output && deferredCached == 0 }
+
+    // Cached tokens are a subset of input. An incomplete input count can temporarily
+    // leave some cache reads without an input token to assign them to.
+    mutating func attributeCached(_ delta: CostUsageCodexTotals) -> Int {
+        let immediate = min(delta.cached, delta.input)
+        let recovered = min(deferredCached, delta.input - immediate)
+        deferredCached -= recovered
+        if input { deferredCached += delta.cached - immediate }
+        return immediate + recovered
+    }
+}
+
 struct CostUsageCodexTotals: Codable {
     var input: Int
     var cached: Int
     var output: Int
+    var unclassified: Int? = nil
+    // Only a raw cumulative baseline needs this information across incremental scans.
+    var gaps: CodexCounterGaps? = nil
+
+    var tokenCount: Int { input + output + (unclassified ?? 0) }
+
+    static func totalOnly(_ count: Int) -> Self {
+        Self(input: 0, cached: 0, output: 0, unclassified: count > 0 ? count : nil)
+    }
 }

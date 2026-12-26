@@ -101,7 +101,7 @@ bool writeTraySheet(const QString &dir) {
 // --probe: run the live Codex pipeline without any window and print what it sees, so the
 // data directory can be checked from a terminal (also on Windows, where the GUI app
 // attaches to the calling console).
-int runProbe(QApplication &app, int seconds, const QString &dataDir) {
+int runProbe(QApplication &app, int seconds, const QString &dataDir, const QString &claudeDir) {
 #ifdef Q_OS_WIN
     // A GUI-subsystem exe has no console of its own; borrow the caller's (use `start /wait`),
     // unless stdout is already redirected to a file or pipe.
@@ -142,22 +142,36 @@ int runProbe(QApplication &app, int seconds, const QString &dataDir) {
         const auto summarize = [&](const char *name, const asb::usage::Report &report) {
             qint64 month = 0, today = 0;
             double cost = 0;
-            bool partial = false;
-            const QString todayKey = QDate::currentDate().toString("yyyy-MM-dd");
+            bool partial = false, priced = false;
+            bool incomplete = report.incompleteTail || report.readFailed || report.excludedSessions > 0;
+            const QString todayKey = QDateTime::fromMSecsSinceEpoch(now).date().toString("yyyy-MM-dd");
             for (const asb::usage::Day &day : report.days) {
                 month += day.totalTokens;
                 if (day.key == todayKey) today = day.totalTokens;
                 cost += day.cost.value_or(0);
+                priced = priced || day.cost.has_value();
                 partial = partial || day.partial;
+                incomplete = incomplete || day.incomplete > 0;
             }
-            out << "Usage " << name << ": " << report.files << " files, " << report.sessions.size() << " sessions, today "
-                << today << " tokens, 30 days " << month << " tokens, " << (partial ? ">= " : "") << "USD "
-                << QString::number(cost, 'f', 2);
+            out << "Usage " << name << ": " << report.files << " files, " << report.sessions.size() << " sessions, ";
+            if (incomplete && month == 0) {
+                out << "usage unavailable";
+            } else {
+                out << "today ";
+                if (incomplete && today == 0) out << "unavailable";
+                else out << today << " tokens";
+                out << ", 30 days " << month << " tokens, ";
+                if (month > 0 && !priced) out << "cost unavailable";
+                else out << (partial || incomplete ? ">= " : "") << "USD " << QString::number(cost, 'f', 2);
+            }
+            if (incomplete) out << ", incomplete usage";
+            if (report.readFailed && !report.incompleteTail) out << ", read failed";
             if (report.excludedSessions > 0) out << ", " << report.excludedSessions << " conflicting sessions left out";
             out << "\n";
             QMap<QString, QPair<qint64, bool>> models; // tokens, priced
             for (const asb::usage::Day &day : report.days) {
                 for (auto it = day.models.cbegin(); it != day.models.cend(); ++it) {
+                    if (it->totalTokens == 0 && it->incomplete > 0) continue;
                     auto &entry = models[it.key()];
                     entry.first += it->totalTokens;
                     entry.second = entry.second || it->cost.has_value();
@@ -169,7 +183,8 @@ int runProbe(QApplication &app, int seconds, const QString &dataDir) {
         };
         summarize("Codex", asb::usage::CodexScanner(codexRoots).scan(now, 30, catalog ? &*catalog : nullptr));
         summarize("Claude", asb::usage::ClaudeScanner(asb::usage::ClaudeScanner::defaultRoots(
-                                QDir::homePath(), qEnvironmentVariable("CLAUDE_CONFIG_DIR"), qEnvironmentVariable("APPDATA")))
+                                QDir::homePath(), claudeDir.isEmpty() ? qEnvironmentVariable("CLAUDE_CONFIG_DIR") : claudeDir,
+                                qEnvironmentVariable("APPDATA")))
                                 .scan(now, 30, catalog ? &*catalog : nullptr));
         out << "Prices: bundled tables" << (catalog ? " + cached models.dev" : " only (models.dev not cached yet)") << "\n";
     }
@@ -270,10 +285,11 @@ int main(int argc, char *argv[]) {
     QCommandLineOption signalOption("signal", "Initial demo signal.", "name", "working");
     QCommandLineOption probeOption("probe", "Print what the Codex monitor sees for <seconds>, then quit.", "seconds");
     QCommandLineOption codexDirOption("codex-dir", "Codex data directory (default: settings, CODEX_HOME or ~/.codex).", "dir");
-    QCommandLineOption claudeDirOption("claude-dir", "Claude Code config folder for the hook installer (default: CLAUDE_CONFIG_DIR or ~/.claude).", "dir");
+    QCommandLineOption claudeDirOption("claude-dir", "Claude Code config folder for usage and hooks (default: CLAUDE_CONFIG_DIR or ~/.claude).", "dir");
     parser.addOptions({captureOption, settingsOption, signalOption, probeOption, codexDirOption, claudeDirOption});
     parser.process(app);
-    if (parser.isSet(probeOption)) return runProbe(app, std::max(1, parser.value(probeOption).toInt()), parser.value(codexDirOption));
+    if (parser.isSet(probeOption)) return runProbe(app, std::max(1, parser.value(probeOption).toInt()),
+                                                  parser.value(codexDirOption), parser.value(claudeDirOption));
 
     const QString captureDir = parser.value(captureOption);
     QString settingsFile = parser.value(settingsOption);

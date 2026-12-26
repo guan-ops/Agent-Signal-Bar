@@ -785,18 +785,12 @@ void AppController::setDebugSignal(const QString &signal) {
 
 // AppLanguage.displayName(for: quota window): 5 小时, 一周, 30 天, ...
 QString AppController::quotaWindowTitle(std::optional<int> minutes) const {
-    if (!minutes || *minutes <= 0) return text("5 小时", "5 hours");
-    if (*minutes % (24 * 60) == 0) {
-        const int days = *minutes / (24 * 60);
-        return days == 7 ? text("一周", "1 week") : text(QString("%1 天").arg(days), QString("%1d").arg(days));
-    }
-    if (*minutes % 60 == 0) return text(QString("%1 小时").arg(*minutes / 60), QString("%1 hours").arg(*minutes / 60));
-    return text(QString("%1 分钟").arg(*minutes), QString("%1 minutes").arg(*minutes));
+    return asb::i18n::quotaWindowTitle(minutes.value_or(0));
 }
 
 // quotaResetText: "重置 18:25", or with the date for weekly windows.
 QString AppController::quotaResetText(std::optional<qint64> resetsAtMs, bool withDate) const {
-    if (!resetsAtMs) return text("重置时间未知", "reset time unavailable");
+    if (!resetsAtMs) return text("重置时间未知", "Reset time unavailable");
     const QDateTime at = QDateTime::fromMSecsSinceEpoch(*resetsAtMs);
     const QLocale locale = asb::i18n::locale();
     const QString time = locale.toString(at.time(), "HH:mm");
@@ -807,7 +801,7 @@ QString AppController::quotaResetText(std::optional<qint64> resetsAtMs, bool wit
                 : lang == "ko" ? QStringLiteral("%1월 %2일 ").arg(at.date().month()).arg(at.date().day())
                 : locale.toString(at.date(), "MMM d, ")) + time;
     }
-    return text("重置 " + when, "resets " + when);
+    return text("重置 ", "Resets ") + when;
 }
 
 void AppController::refreshQuota(const QString &provider) {
@@ -822,10 +816,7 @@ void AppController::addCodexAccount() { if (m_quota) m_quota->addAccount(); }
 void AppController::cancelAddCodexAccount() { if (m_quota) m_quota->cancelAddAccount(); }
 
 bool AppController::setCodexCookie(const QString &pasted) {
-    if (!m_quota) return false;
-    if (!pasted.trimmed().isEmpty() && asb::quota::sanitizeCookieHeader(pasted).isEmpty()) return false;
-    m_quota->setCookie(pasted);
-    return true;
+    return m_quota && m_quota->setCookie(pasted);
 }
 
 bool AppController::setClaudeSession(const QString &pasted) { return m_quota && m_quota->setClaudeSession(pasted); }
@@ -834,12 +825,13 @@ void AppController::rebuildQuota() {
     QVariantMap map;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const auto updatedText = [this](qint64 ms) {
-        return ms > 0 ? text("更新 ", "Updated ") + QLocale::system().toString(QDateTime::fromMSecsSinceEpoch(ms).time(), QLocale::ShortFormat)
+        return ms > 0 ? text("更新", "Updated") + " " + asb::i18n::locale().toString(QDateTime::fromMSecsSinceEpoch(ms).time(), QLocale::ShortFormat)
                       : QString();
     };
     const auto remainingText = [this](double remaining) {
-        const int value = qRound(remaining);
-        return text(QString("剩余 %1%").arg(value), QString("%1% left").arg(value));
+        const auto value = remaining >= 0 && remaining <= 100
+            ? QString::number(qRound(remaining)) + "%" : QStringLiteral("--");
+        return text("剩余 %1", "%1 left").arg(value);
     };
     const auto tone = [](double remaining) {
         return remaining <= 0 ? QStringLiteral("critical") : remaining < 20 ? QStringLiteral("caution") : QStringLiteral("positive");
@@ -847,8 +839,10 @@ void AppController::rebuildQuota() {
 
     if (m_quota) {
         // Codex.
-        const QuotaService::CodexState &state = m_quota->codex();
-        const auto active = m_quota->accounts().active();
+        const QByteArray authData = asb::codexauth::readAuthData(m_quota->codexAuthPath());
+        const auto identity = asb::codexauth::parseIdentity(authData);
+        const auto state = m_quota->codex(asb::codexauth::fingerprint(authData));
+        const auto active = m_quota->accounts().active(authData);
         QVariantList accounts;
         for (const asb::codexauth::Account &a : m_quota->accounts().accounts()) {
             const QString title = !a.label.isEmpty() ? a.label : !a.email.isEmpty() ? a.email
@@ -856,10 +850,6 @@ void AppController::rebuildQuota() {
             accounts.append(QVariantMap{{"id", a.id}, {"title", title}, {"plan", a.plan},
                                         {"active", active && active->id == a.id}});
         }
-        const auto identity = [&]() -> std::optional<asb::codexauth::Identity> {
-            QFile file(m_quota->codexAuthPath());
-            return file.open(QIODevice::ReadOnly) ? asb::codexauth::parseIdentity(file.readAll()) : std::nullopt;
-        }();
         QString plan = state.hasResult ? state.result.usage.plan : QString();
         if (plan.isEmpty() && identity) plan = identity->plan;
         if (!plan.isEmpty()) plan[0] = plan[0].toUpper();
@@ -886,45 +876,59 @@ void AppController::rebuildQuota() {
                 if (match && match->id == w.id && key.isEmpty()) key = k;
             }
             const double remaining = 100 - w.usedPercent;
+            const bool pending = w.hasReset(now);
             windowRows.append(QVariantMap{
-                {"title", quotaWindowTitle(w.minutes)}, {"remaining", qRound(remaining)},
-                {"valueText", remainingText(remaining)},
-                {"reset", quotaResetText(w.resetsAtMs, key == "weekly" || w.minutes.value_or(0) >= 24 * 60)},
+                {"title", quotaWindowTitle(w.minutes)}, {"remaining", pending ? -1 : qRound(remaining)},
+                {"valueText", pending ? QString() : remainingText(remaining)},
+                {"reset", pending ? text("等待刷新", "Awaiting refresh")
+                                  : quotaResetText(w.resetsAtMs, key == "weekly" || w.minutes.value_or(0) >= 24 * 60)},
                 {"key", key}, {"selected", !key.isEmpty() && key == badgeKey}});
         }
         QString badge = QStringLiteral("--"), badgeTone = QStringLiteral("neutral");
         // Expire the displayed value even when the next network request is stalled.
         m_badgeExpiry.stop();
         qint64 nextExpiry = 0;
-        const auto fresh = [now, &nextExpiry](qint64 stamp, const QString &error,
-                                               std::optional<qint64> reset = std::nullopt) {
+        const auto trackExpiry = [now, &nextExpiry](std::optional<qint64> expiry) {
+            if (expiry && *expiry > now && (!nextExpiry || *expiry < nextExpiry)) nextExpiry = *expiry;
+        };
+        const auto fresh = [now, &trackExpiry](qint64 stamp, const QString &error,
+                                                std::optional<qint64> reset = std::nullopt) {
             if (!error.isEmpty() || stamp <= 0 || stamp > now + 60'000) return false;
             const qint64 expiry = qMin(stamp + 300'000, reset.value_or(stamp + 300'000));
             if (expiry <= now) return false;
-            if (!nextExpiry || expiry < nextExpiry) nextExpiry = expiry;
+            trackExpiry(expiry);
             return true;
         };
         const bool codexFresh = fresh(state.updatedAtMs, state.error);
-        if (const auto selected = windowFor(badgeKey);
-            selected && fresh(state.updatedAtMs, state.error, selected->resetsAtMs)) {
+        // Unselected windows can reset while the menu is open, too.
+        for (const auto &w : windows) trackExpiry(w.resetsAtMs);
+        const auto &codexUsage = state.result.usage;
+        if (const auto credits = codexUsage.badgeCredits(now); state.hasResult && codexFresh && credits) {
+            badge = UsageService::creditBadge(*credits);
+            trackExpiry(codexUsage.credits->resetsAtMs);
+        } else if (const auto selected = windowFor(badgeKey);
+                   selected && fresh(state.updatedAtMs, state.error, selected->resetsAtMs)) {
             badge = QString::number(qRound(100 - selected->usedPercent)) + '%';
             badgeTone = tone(100 - selected->usedPercent);
-        } else if (codexFresh && state.hasResult && windows.isEmpty() && state.result.usage.credits && state.result.usage.credits->remaining) {
-            const double credits = *state.result.usage.credits->remaining;
-            badge = credits < 1 ? QStringLiteral("<1c") : credits >= 1000 ? QString::number(credits / 1000, 'f', 1) + "Kc"
-                                                                            : QString::number(qRound(credits)) + 'c';
         }
         QString creditsText;
-        if (state.hasResult && state.result.usage.credits) {
-            const asb::quota::Credit &c = *state.result.usage.credits;
-            creditsText = c.limit ? text("每月额度 · 剩余 ", "Monthly credit limit · ") + QString::number(c.remaining.value_or(0), 'f', 0)
-                                        + " / " + QString::number(*c.limit, 'f', 0) + text("", " left")
-                                  : text("额度余额 ", "Credits ") + QString::number(c.balance.value_or(0), 'f', 0);
+        if (state.hasResult && codexUsage.credits) {
+            const auto &c = *codexUsage.credits;
+            const auto amount = [](std::optional<double> n) { return UsageService::creditText(n, asb::i18n::locale()); };
+            QStringList lines;
+            if (c.limit && !c.invalidReset && (!c.resetsAtMs || *c.resetsAtMs > now)) {
+                lines.append(text("每月额度 · 剩余 ", "Monthly credit limit · ") + amount(c.remaining)
+                             + " / " + amount(c.limit) + text("", " left"));
+                trackExpiry(c.resetsAtMs);
+            }
+            if (c.balance) lines.append(text("额度余额 ", "Credits ") + amount(c.balance));
+            creditsText = lines.join('\n');
         }
         // Limit reset credits: count plus up to four expiry countdowns.
         QVariantMap resetCredits;
-        if (state.hasResult && state.result.resetCredits) {
+        if (state.hasResult && codexFresh && state.result.resetCredits) {
             const QList<asb::quota::ResetCredit> available = asb::quota::availableResetCredits(*state.result.resetCredits, now);
+            if (!available.isEmpty()) trackExpiry(available.first().expiresAtMs);
             QStringList items;
             for (const auto &c : available.mid(0, 4)) {
                 if (!c.expiresAtMs) {
@@ -937,7 +941,9 @@ void AppController::rebuildQuota() {
                                              : QString("%1m").arg(minutes));
             }
             if (available.size() > 4) items.append(QString("+%1").arg(available.size() - 4));
-            resetCredits = {{"title", text(QString("%1 次可用").arg(available.size()), QString("%1 available").arg(available.size()))},
+            const auto &inventory = *state.result.resetCredits;
+            if (inventory.missingDetails()) items.append(text("明细暂不可用", "Details unavailable"));
+            resetCredits = {{"title", text("%1 次可用", "%1 available").arg(inventory.missingDetails() ? inventory.availableCount : available.size())},
                             {"detail", items.isEmpty() ? text("暂无可用额度", "No credits available") : items.join(" · ")}};
         }
         QString status;
@@ -993,11 +999,16 @@ void AppController::rebuildQuota() {
         double worstUsed = -1;
         for (const asb::quota::Window &w : claude.hasResult ? usage.windows : QList<asb::quota::Window>()) {
             const QStringList titles = w.title.split(" / ");
-            const QString title = titles.size() == 2 ? text(titles[0], titles[1]) : w.title;
+            const QString title = w.id.startsWith("scoped-") && w.title.contains(" · 7 天 / ")
+                ? text("%1 · 7 天", "%1 · 7 days").arg(w.title.section(" · 7 天 / ", 0, 0))
+                : titles.size() == 2 ? text(titles[0], titles[1]) : w.title;
             const double remaining = 100 - w.usedPercent;
-            claudeWindows.append(QVariantMap{{"id", w.id}, {"title", title}, {"remaining", qRound(remaining)},
-                                             {"valueText", remainingText(remaining)},
-                                             {"reset", quotaResetText(w.resetsAtMs, w.id != "five_hour")},
+            const bool pending = w.hasReset(now);
+            trackExpiry(w.resetsAtMs);
+            claudeWindows.append(QVariantMap{{"id", w.id}, {"title", title}, {"remaining", pending ? -1 : qRound(remaining)},
+                                             {"valueText", pending ? QString() : remainingText(remaining)},
+                                             {"reset", pending ? text("等待刷新", "Awaiting refresh")
+                                                               : quotaResetText(w.resetsAtMs, w.id != "five_hour")},
                                              {"selected", w.id == claudeBadgeKey}});
             const bool current = fresh(claude.updatedAtMs, claude.error, w.resetsAtMs);
             if (current && w.id == claudeBadgeKey) claudeBadge = remaining;
@@ -1006,9 +1017,8 @@ void AppController::rebuildQuota() {
                 claudeBadge = remaining;
             }
         }
-        if (nextExpiry) m_badgeExpiry.start(int(nextExpiry - now));
-        const auto money = [](std::optional<double> value, const QString &currency) {
-            return value ? currency + ' ' + QString::number(*value, 'f', 2) : QStringLiteral("—");
+        const auto money = [locale = asb::i18n::locale()](std::optional<double> value, const QString &currency) {
+            return UsageService::moneyText(value, currency, locale);
         };
         QStringList balances;
         if (claude.hasResult) {
@@ -1017,16 +1027,29 @@ void AppController::rebuildQuota() {
                                 + text(" · 月上限 ", " · Monthly limit ") + money(usage.extraLimit, usage.extraCurrency));
             if (usage.prepaidBalance)
                 balances.append(text("预充值余额 ", "Prepaid balance ") + money(usage.prepaidBalance, usage.prepaidCurrency));
-            if (usage.cloudLimit)
-                balances.append(text("云端额度 · 剩余 ", "Cloud credits · ") + money(usage.cloudRemaining, "USD")
-                                + " / " + money(usage.cloudLimit, "USD") + text("", " left"));
-            if (usage.resetsLeft)
-                balances.append(text(QString("限额重置 · %1 次可用").arg(*usage.resetsLeft),
-                                     QString("Limit resets · %1 available").arg(*usage.resetsLeft)));
-            if (usage.renewsAtMs)
-                balances.append(text("下次续费 ", "Renews ")
-                                + QLocale::system().toString(QDateTime::fromMSecsSinceEpoch(*usage.renewsAtMs).date(), QLocale::ShortFormat));
+            if (usage.cloudRemaining) {
+                QString value = text("已过期或不可用", "Expired or unavailable");
+                if (usage.cloudAvailable(now)) {
+                    QString numbers = money(usage.cloudRemaining, "USD");
+                    if (usage.cloudLimit) numbers += " / " + money(usage.cloudLimit, "USD");
+                    value = text("剩余 %1", "%1 left").arg(numbers);
+                    trackExpiry(usage.cloudExpiresAtMs);
+                }
+                balances.append(text("云端额度 · ", "Cloud credits · ") + value);
+            }
+            if (usage.resetCredits && fresh(claude.updatedAtMs, claude.error)) {
+                const auto available = asb::quota::availableResetCredits(*usage.resetCredits, now);
+                if (!available.isEmpty()) trackExpiry(available.first().expiresAtMs);
+                balances.append(text("限额重置 · ", "Limit resets · ") + text("%1 次可用", "%1 available").arg(available.size()));
+            }
+            if (usage.endsOn.isValid())
+                balances.append(text("订阅到期", "Subscription ends") + ' '
+                                + asb::i18n::locale().toString(usage.endsOn, QLocale::ShortFormat));
+            else if (usage.renewsOn.isValid())
+                balances.append(text("下次续费 ", "Renews ") + asb::i18n::locale().toString(usage.renewsOn, QLocale::ShortFormat));
         }
+        // Long subscription periods may exceed the integer interval accepted by QTimer.
+        if (nextExpiry) m_badgeExpiry.start(int(qMin<qint64>(nextExpiry - now, 86'400'000)));
         QString claudeStatus;
         const QString claudeError = claude.error;
         if (claudeError == "consentRequired") claudeStatus = text("需要先允许读取 Claude Code 凭据。", "Allow reading the Claude Code credentials first.");
@@ -1036,7 +1059,7 @@ void AppController::rebuildQuota() {
         else if (claudeError == "unauthorized") claudeStatus = text("Claude 拒绝了请求（403）。", "Claude refused the request (403).");
         else if (claudeError == "rateLimited")
             claudeStatus = text("请求过于频繁，", "Rate limited; retrying at ")
-                + QLocale::system().toString(QDateTime::fromMSecsSinceEpoch(claude.retryAfterMs).time(), QLocale::ShortFormat)
+                + asb::i18n::locale().toString(QDateTime::fromMSecsSinceEpoch(claude.retryAfterMs).time(), QLocale::ShortFormat)
                 + text(" 后重试。", ".");
         else if (claudeError == "challenge") claudeStatus = text("claude.ai 要求浏览器验证。请在浏览器中打开 claude.ai 后重新粘贴 sessionKey。", "claude.ai asked for a browser check. Open claude.ai in a browser, then paste the sessionKey again.");
         else if (claudeError == "chooseOrganization") claudeStatus = text("请选择组织。", "Choose an organization.");
@@ -1051,7 +1074,6 @@ void AppController::rebuildQuota() {
         }
         map.insert("claude", QVariantMap{
             {"consent", m_prefs->value("claudeCredentialConsent").toBool()},
-            {"hasCredentials", m_quota->hasClaudeCredentials()},
             {"hasSession", m_quota->hasClaudeSession()},
             {"organizations", organizations},
             {"fetching", claude.fetching},
@@ -1165,7 +1187,18 @@ void AppController::exportDiagnostics() {
     });
 }
 
-void AppController::refreshCli(const QString &message, const QString &tone) {
+QVariantMap AppController::cli() const {
+    // Changing the UI language must keep the last result without repeating a PATH operation.
+    QVariantMap view = m_cli;
+    const QString zh = view.take("zh").toString();
+    const QString en = view.take("en").toString();
+    const QString detail = view.take("detail").toString();
+    const QString note = text(zh, en);
+    view["message"] = note.contains("%1") ? note.arg(detail) : note;
+    return view;
+}
+
+void AppController::refreshCli(CliMessage message, const QString &tone) {
     const QString directory = QDir::toNativeSeparators(QCoreApplication::applicationDirPath());
     const auto user = asb::clipath::userPath();
     const bool installed = asb::clipath::contains(user.value_or(QString()), directory, asb::clipath::expandEnvironment)
@@ -1177,15 +1210,15 @@ void AppController::refreshCli(const QString &message, const QString &tone) {
 #else
     const bool canModify = false;
 #endif
-    QString note = message;
     QString noteTone = tone;
-    if (note.isEmpty() && !canModify && m_captureDir.isEmpty()) {
-        note = !QFileInfo(hookExePath()).isFile() ? text("找不到 agent-signal.exe。", "agent-signal.exe not found.")
-             : text("程序在临时文件夹中运行，请先安装到固定位置。", "Running from a temporary folder; install the app first.");
+    if (message.en.isEmpty() && !canModify && m_captureDir.isEmpty()) {
+        if (!user) message = {"无法读取用户 PATH。", "Cannot read the user PATH.", {}};
+        else if (!QFileInfo(hookExePath()).isFile()) message = {"找不到 agent-signal.exe。", "agent-signal.exe not found.", {}};
+        else message = {"程序在临时文件夹中运行，请先安装到固定位置。", "Running from a temporary folder; install the app first.", {}};
         noteTone = "caution";
     }
     const QVariantMap state{{"installed", installed}, {"directory", directory}, {"canModify", canModify},
-                            {"message", note}, {"tone", noteTone}};
+                            {"zh", message.zh}, {"en", message.en}, {"detail", message.detail}, {"tone", noteTone}};
     if (state != m_cli) {
         m_cli = state;
         emit cliChanged();
@@ -1196,30 +1229,29 @@ void AppController::installCli() {
     if (!m_cli.value("canModify").toBool()) return;
     const QString directory = m_cli.value("directory").toString();
     const auto user = asb::clipath::userPath();
-    if (!user) return refreshCli(text("无法读取用户 PATH。", "Cannot read the user PATH."), "critical");
+    if (!user) return refreshCli({"无法读取用户 PATH。", "Cannot read the user PATH.", {}}, "critical");
     if (asb::clipath::contains(*user, directory, asb::clipath::expandEnvironment))
-        return refreshCli(text("已在 PATH 中：", "Already on PATH: ") + directory, "positive");
+        return refreshCli({"已在 PATH 中：%1", "Already on PATH: %1", directory}, "positive");
     QString error;
     if (!asb::clipath::setUserPath(asb::clipath::withDirectory(*user, directory, true, asb::clipath::expandEnvironment), &error))
-        return refreshCli(text("安装失败：", "Install failed: ") + error, "critical");
+        return refreshCli({"安装失败：%1", "Install failed: %1", error}, "critical");
     asb::debuglog::append("cli added to PATH: " + directory);
-    refreshCli(text("已加入 PATH：", "Added to PATH: ") + directory
-                   + text("。新开的终端可以直接运行 agent-signal。", ". New terminals can run agent-signal."),
-               "positive");
+    refreshCli({"已加入 PATH：%1。新开的终端可以直接运行 agent-signal。",
+                "Added to PATH: %1. New terminals can run agent-signal.", directory}, "positive");
 }
 
 void AppController::uninstallCli() {
     if (!m_cli.value("canModify").toBool()) return;
     const QString directory = m_cli.value("directory").toString();
     const auto user = asb::clipath::userPath();
-    if (!user) return refreshCli(text("无法读取用户 PATH。", "Cannot read the user PATH."), "critical");
+    if (!user) return refreshCli({"无法读取用户 PATH。", "Cannot read the user PATH.", {}}, "critical");
     if (!asb::clipath::contains(*user, directory, asb::clipath::expandEnvironment))
-        return refreshCli(text("用户 PATH 中没有这个文件夹。", "This folder is not on the user PATH."), "neutral");
+        return refreshCli({"用户 PATH 中没有这个文件夹。", "This folder is not on the user PATH.", {}}, "neutral");
     QString error;
     if (!asb::clipath::setUserPath(asb::clipath::withDirectory(*user, directory, false, asb::clipath::expandEnvironment), &error))
-        return refreshCli(text("移除失败：", "Remove failed: ") + error, "critical");
+        return refreshCli({"移除失败：%1", "Remove failed: %1", error}, "critical");
     asb::debuglog::append("cli removed from PATH: " + directory);
-    refreshCli(text("已从 PATH 移除。", "Removed from PATH."), "neutral");
+    refreshCli({"已从 PATH 移除。", "Removed from PATH.", {}}, "neutral");
 }
 
 // --- Local token usage -------------------------------------------------------------------
@@ -1238,25 +1270,18 @@ QStringList AppController::usageCodexRoots() const {
 }
 
 void AppController::refreshUsage() {
-    if (m_usage) m_usage->requestScan(true);
+    if (m_usage && !m_paused) m_usage->requestScan(true);
+}
+
+void AppController::checkLocalUsage() {
+    // Opening a view can overlap the startup scan. Recheck its inputs
+    // without rebuilding a fresh report unless the logs have changed.
+    if (m_usage && !m_paused) m_usage->checkHistoryChanges();
 }
 
 // AppLanguage.compactTokenCountText: 万/亿 in Chinese, K/M/B in English, two decimals.
 QString AppController::compactTokens(qint64 count) const {
-    const double value = double(std::max<qint64>(0, count));
-    const QLocale locale = asb::i18n::locale();
-    const auto scaled = [&](double divisor, const char *suffix) {
-        return locale.toString(value / divisor, 'f', 2) + QString::fromUtf8(suffix);
-    };
-    if (asb::i18n::usesChineseNumbers()) {
-        if (value >= 1e8) return scaled(1e8, "亿");
-        if (value >= 1e4) return scaled(1e4, "万");
-    } else {
-        if (value >= 1e9) return scaled(1e9, "B");
-        if (value >= 1e6) return scaled(1e6, "M");
-        if (value >= 1e3) return scaled(1e3, "K");
-    }
-    return locale.toString(qint64(value));
+    return asb::i18n::compactTokenCount(count);
 }
 
 // CostCurrencyStore.format with ISO code presentation; "≥ " marks a confirmed subtotal.
@@ -1264,17 +1289,16 @@ QString AppController::costText(std::optional<double> usd, bool partial) const {
     if (!usd || !std::isfinite(*usd)) return QStringLiteral("—");
     const auto [rate, code] = m_usage ? m_usage->rate(m_prefs->value("currency").toString())
                                       : std::pair<double, QString>{1.0, QStringLiteral("USD")};
-    const double value = std::max(0.0, *usd) * rate;
-    const int decimals = code == "JPY" || code == "KRW" ? 0 : 2;
-    const QLocale locale = asb::i18n::locale();
-    return (partial ? QStringLiteral("≥ ") : QString()) + code + ' ' + locale.toString(value, 'f', decimals);
+    return UsageService::moneyText(std::max(0.0, *usd) * rate, code, asb::i18n::locale(), partial);
 }
 
 QVariantMap AppController::usageSide(const asb::usage::Report &report, bool claude) const {
-    // Token counts read "token" in Chinese and "tokens" elsewhere, as on macOS.
     const bool ready = m_usage && m_usage->hasResult(claude);
     const bool scanning = m_usage && m_usage->scanning();
     const QString tokenSuffix = text(QStringLiteral(" token"), QStringLiteral(" tokens"));
+    const auto tokenTextForCount = [&](qint64 count) {
+        return compactTokens(count) + (count == 1 ? text(" token", " token") : tokenSuffix);
+    };
     const QDate today = QDate::currentDate();
     QHash<QString, const asb::usage::Day *> byKey;
     for (const asb::usage::Day &day : report.days) byKey.insert(day.key, &day);
@@ -1314,7 +1338,7 @@ QVariantMap AppController::usageSide(const asb::usage::Report &report, bool clau
                 models.append(QVariantMap{
                     {"name", item.presentation.displayName},
                     {"tokens", double(item.usage.totalTokens) / 1e6},
-                    {"tokensText", compactTokens(item.usage.totalTokens) + tokenSuffix},
+                    {"tokensText", tokenTextForCount(item.usage.totalTokens)},
                     {"costText", costText(item.usage.cost, partial && item.usage.cost.has_value())},
                     {"share", day->totalTokens > 0 ? qRound(100.0 * item.usage.totalTokens / day->totalTokens) : 0},
                     {"color", item.presentation.color.isEmpty() ? QStringLiteral("#8E8E93") : item.presentation.color}});
@@ -1327,7 +1351,8 @@ QVariantMap AppController::usageSide(const asb::usage::Report &report, bool clau
             if (back == 0) todayWindow = {day->totalTokens, day->cost, day->partial, day->incomplete};
         }
         const qint64 total = day ? day->totalTokens : 0;
-        const std::optional<double> cost = day ? day->cost : (ready ? std::optional<double>(0) : std::nullopt);
+        const std::optional<double> cost = day ? day->cost
+            : (ready && !report.incompleteTail ? std::optional<double>(0) : std::nullopt);
         // Month and day in the interface language (tokenActivityShortDateText).
         const QString lang = language();
         const QString shortDate = lang == "zh-Hans" || lang == "zh-Hant" || lang == "ja"
@@ -1338,9 +1363,14 @@ QVariantMap AppController::usageSide(const asb::usage::Report &report, bool clau
         days.append(QVariantMap{
             {"label", shortDate},
             {"total", double(total) / 1e6},
-            {"tokensText", !ready || (day && day->incomplete && !total) ? QStringLiteral("—") : compactTokens(total) + tokenSuffix},
-            {"costText", costText(cost, day && day->partial && cost.has_value())},
+            {"tokensText", !ready || (!total && (report.incompleteTail || (day && day->incomplete))) ? QStringLiteral("—") : tokenTextForCount(total)},
+            {"costText", costText(cost, day && day->partial)},
             {"models", models}});
+    }
+    if (report.incompleteTail) {
+        // An interrupted record may not have revealed its date yet.
+        ++monthWindow.incomplete;
+        ++todayWindow.incomplete;
     }
     if (ready && !monthWindow.unknown() && monthWindow.tokens == 0) monthWindow.cost = 0;
     if (ready && !todayWindow.unknown() && todayWindow.tokens == 0 && !todayWindow.cost) todayWindow.cost = 0;
@@ -1348,13 +1378,16 @@ QVariantMap AppController::usageSide(const asb::usage::Report &report, bool clau
     const auto windowMap = [&](const Window &w, const QString &title) {
         const QString cost = costText(w.cost, w.partial && w.cost.has_value());
         const bool confirmed = ready && !w.unknown();
+        // A file may still be using its previous values. They are a
+        // confirmed subtotal, not necessarily a lower bound on its rewrite.
+        const QString tokenText = tokenTextForCount(w.tokens);
         return QVariantMap{
             {"tokens", confirmed ? QVariant(w.tokens) : QVariant()},
-            {"tokensText", confirmed ? compactTokens(w.tokens) + tokenSuffix : text("暂无数据", "Unavailable")},
+            {"tokensText", confirmed ? tokenText : text("暂无数据", "Unavailable")},
             {"costText", cost},
             {"costLine", w.cost ? text("费用 ", "cost ") + cost
                                 : (scanning ? text("正在计算…", "calculating…") : text("费用未知", "cost unavailable"))},
-            {"titleLine", confirmed ? title + " · " + compactTokens(w.tokens) + tokenSuffix : title + " · — " + tokenSuffix.trimmed()}};
+            {"titleLine", confirmed ? title + " · " + tokenText : title + " · — " + tokenSuffix.trimmed()}};
     };
 
     QString topModel = QStringLiteral("—");
@@ -1402,45 +1435,46 @@ QVariantMap AppController::usageSide(const asb::usage::Report &report, bool clau
     QString status;
     if (m_paused && !ready) status = text("监控暂停中，恢复后将扫描当前目录。", "Monitoring is paused. Resume to scan this directory.");
     else if (m_paused) status = text("监控暂停中，显示上次已确认的用量。", "Monitoring is paused. Showing the last confirmed usage.");
+    else if (report.incompleteTail)
+        status = (claude ? QStringLiteral("Claude · ") : QStringLiteral("Codex · "))
+            + text("用量记录不完整，仅显示已确认的小计", "Incomplete usage; confirmed subtotal only");
+    else if (report.readFailed)
+        status = ready
+            ? text("部分日志暂时无法读取，保留上次确认的用量。", "Some logs are unavailable. Showing the last confirmed usage.")
+            : text("部分日志暂时无法读取，尚无已确认的用量。", "Some logs are unavailable. No confirmed usage yet.");
     else if (scanning && ready) status = text("正在扫描本机会话；已确认的数据会保留。", "Scanning local sessions; confirmed usage is retained.");
     else if (!ready) status = text("等待本机会话扫描；暂无结果不代表用量为零。", "Waiting for a local scan; unavailable usage does not mean zero.");
     else if (monthWindow.incomplete > 0)
         status = text("记录尚未写完，仅显示已确认的用量。", "Some records are incomplete. Only confirmed usage is shown.");
-    else if (report.excludedSessions > 0)
-        status = text(QString("%1 个会话存在记录冲突，暂未计入历史；其余可信用量已显示。").arg(report.excludedSessions),
-                      QString("%1 sessions have conflicting records and are excluded from history; trusted usage is shown.")
-                          .arg(report.excludedSessions));
+    else if (report.excludedSessions == 1)
+        status = text("1 个会话存在记录冲突，暂未计入历史；其余可信用量已显示。",
+                      "1 session has conflicting records and is excluded from history; trusted usage is shown.");
+    else if (report.excludedSessions > 1)
+        status = text("%1 个会话存在记录冲突，暂未计入历史；其余可信用量已显示。",
+                      "%1 sessions have conflicting records and are excluded from history; trusted usage is shown.")
+                     .arg(report.excludedSessions);
 
     const bool badgeToday = m_prefs->value("floatingSignalTokenBadgeWindow").toString() != "last-30-days";
     const qint64 badgeTokens = badgeToday ? todayWindow.tokens : monthWindow.tokens;
     QString badge = QStringLiteral("--");
     if (ready && !(badgeToday ? todayWindow : monthWindow).unknown()) {
-        // AppLanguage.compactTokenBadgeText: one decimal below 10, a bigger unit from 999.5.
-        const double value = double(std::max<qint64>(0, badgeTokens));
-        if (value < 1000) {
-            badge = QString::number(qint64(value));
-        } else {
-            static const QList<QPair<double, QString>> units = {{1e3, "K"}, {1e6, "M"}, {1e9, "B"}};
-            int unit = 0;
-            while (unit + 1 < units.size() && value >= units[unit + 1].first) ++unit;
-            double s = value / units[unit].first;
-            if (s >= 999.5 && unit + 1 < units.size()) s = value / units[++unit].first;
-            badge = QLocale(QLocale::English).toString(s, 'f', s < 10 ? 1 : 0);
-            if (badge.endsWith(".0")) badge.chop(2);
-            badge += units[unit].second;
-        }
+        badge = asb::i18n::compactTokenBadge(badgeTokens);
     }
 
     return QVariantMap{
         {"ready", ready}, {"scanning", scanning}, {"status", status},
-        {"scan", ready ? text("扫描完成 · ", "Scan complete · ")
-                             + QLocale::system().toString(QDateTime::fromMSecsSinceEpoch(m_usage->completedAtMs(claude)).time(),
+        {"readFailed", report.readFailed || report.incompleteTail},
+        {"scan", ready ? (report.readFailed || report.incompleteTail ? text("上次确认 · ", "Last confirmed · ")
+                                                                    : text("扫描完成 · ", "Scan complete · "))
+                             + asb::i18n::locale().toString(QDateTime::fromMSecsSinceEpoch(m_usage->completedAtMs(claude)).time(),
                                                           QLocale::ShortFormat)
-                       : (scanning ? text("正在扫描…", "Scanning…") : text("尚未扫描", "Not scanned yet"))},
+                       : (scanning ? text("正在扫描…", "Scanning…")
+                                   : report.incompleteTail ? text("暂无数据", "Unavailable")
+                                   : report.readFailed ? text("读取失败", "Read failed") : text("尚未扫描", "Not scanned yet"))},
         {"today", windowMap(todayWindow, text("今日", "Today"))},
         {"month", windowMap(monthWindow, text("近 30 天", "Last 30 days"))},
         {"days", days}, {"topModel", topModel}, {"projects", projects},
-        {"empty", ready && !monthWindow.unknown() && monthWindow.tokens == 0
+        {"empty", ready && !report.readFailed && !report.incompleteTail && !monthWindow.unknown() && monthWindow.tokens == 0
              ? (claude ? text("近 30 天未发现本地 Claude Code 用量记录。", "No local Claude Code usage records in the last 30 days.")
                        : text("近 30 天未发现本地 Codex 用量记录。", "No local Codex usage records in the last 30 days."))
              : QString()},
@@ -1453,19 +1487,21 @@ void AppController::rebuildUsage() {
     if (m_usage) {
         map.insert("codex", usageSide(m_usage->codex(), false));
         map.insert("claude", usageSide(m_usage->claude(), true));
-        // The floating token badge counts the agent the lamp shows (selectedSignalLightProvider):
-        // Claude when every displayed scope is a Claude one, else Codex.
+        // Idle fallback borrows just the light. Keep quota and usage pinned to
+        // the selection. Local scripts do not have a provider account.
         const bool claudeLamp = !m_light.scopes.isEmpty()
             && std::all_of(m_light.scopes.cbegin(), m_light.scopes.cend(),
                            [](const QString &scope) { return scope.startsWith("claude-"); });
-        map.insert("floatingProvider", claudeLamp ? QStringLiteral("claude") : QStringLiteral("codex"));
+        const bool script = m_light.scopes == QStringList{QStringLiteral("local-script")};
+        map.insert("floatingProvider", script ? QStringLiteral("local-script")
+            : claudeLamp ? QStringLiteral("claude") : QStringLiteral("codex"));
         const QString currency = m_prefs->value("currency").toString();
         if (currency != "USD") {
             const auto [rate, code] = m_usage->rate(currency);
             Q_UNUSED(rate);
             map.insert("rateNote", code == currency
                 ? text("按 ", "Converted at the ")
-                      + QLocale::system().toString(QDateTime::fromMSecsSinceEpoch(m_usage->ratesUpdatedAtMs()).date(),
+                      + asb::i18n::locale().toString(QDateTime::fromMSecsSinceEpoch(m_usage->ratesUpdatedAtMs()).date(),
                                                    QLocale::ShortFormat)
                       + text(" 的汇率折算", " rate")
                 : text("暂无 ", "No ") + currency + text(" 汇率，按美元显示", " rate yet; showing USD"));
@@ -1610,8 +1646,11 @@ void AppController::onPrefChanged(const QString &key, const QVariant &value) {
     if (key == "language") {
         asb::i18n::setLanguage(language());
         emit languageChanged();
+        emit cliChanged();
     } else if (key == "theme") {
         emit themeChanged();
+    } else if (key == "showDebugSettings" && !value.toBool() && !m_debugSignal.isEmpty()) {
+        setDebugSignal(QString());
     } else if (key == "lowPowerMode") {
         restartTimer();
         if (m_runtime) m_runtime->setLowPower(value.toBool());
@@ -1620,6 +1659,8 @@ void AppController::onPrefChanged(const QString &key, const QVariant &value) {
     } else if (key == "currency") {
         if (m_usage) m_usage->setCurrency(value.toString());
         rebuildUsage();
+    } else if (key == "usagePlatform") {
+        checkLocalUsage();
     } else if (key == "floatingSignalTokenBadgeWindow") {
         rebuildUsage();
     } else if (key == "floatingSignalQuotaBadgeWindow" || key == "claudeFloatingQuotaWindow") {

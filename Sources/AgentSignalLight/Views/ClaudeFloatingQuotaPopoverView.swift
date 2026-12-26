@@ -29,11 +29,13 @@ struct ClaudeFloatingQuotaPopoverView: View {
             }
             ForEach(Array((support.snapshot?.windows ?? []).enumerated()), id: \.element.id) { index, window in
                 if index > 0 { divider }
-                FloatingUsageChoiceRow(title: model.claudeQuotaTitleLine(window),
-                    subtitle: model.claudeQuotaResetText(window),
-                    isSelected: model.claudeFloatingQuotaWindowID == window.id,
-                    remainingPercent: 100 - window.usedPercent,
-                    action: { model.selectClaudeFloatingQuotaWindow(window.id) })
+                QuotaWindowTimeline(dates: [window.resetsAt]) { now in
+                    let row = model.claudeQuotaPresentation(window, now: now)
+                    FloatingUsageChoiceRow(title: row.titleLine, subtitle: row.detail,
+                        isSelected: model.claudeFloatingQuotaWindowID == window.id,
+                        remainingPercent: row.remainingPercent,
+                        action: { model.selectClaudeFloatingQuotaWindow(window.id) })
+                }
             }
             divider
             choice("automatic", title: model.text("自动选择额度窗口", "Automatic quota window"), subtitle: model.text("优先显示最紧张的有效窗口", "Show the most constrained available window"))

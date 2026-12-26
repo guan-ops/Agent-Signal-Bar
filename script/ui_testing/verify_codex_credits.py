@@ -113,7 +113,7 @@ for name, primary, weekly, balance, expected in cases:
         process = subprocess.Popen(['/usr/bin/sandbox-exec', '-f', str(local_isolation),
             str(app / 'Contents/MacOS/AgentSignalLight'), '-settingsPreferenceDefaultsVersion', '1',
             '-codexOpenAICookieMode', 'off', '-codexUsageDataSource', 'oauth-api',
-            '-claude.credentialConsent', 'NO', '-appLanguage', 'en'], env=env, stdout=log, stderr=log)
+            '-claude.credentialConsent', '<false/>', '-appLanguage', 'en'], env=env, stdout=log, stderr=log)
         observed = {}; passed = False
         stable_since = None
         try:

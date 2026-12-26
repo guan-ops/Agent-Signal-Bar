@@ -87,24 +87,21 @@ if [[ ! -x "$AGENT_SIGNAL" ]]; then
   exit 127
 fi
 
-"$AGENT_SIGNAL" working \
-  --session "$SESSION_ID" \
-  --agent "$AGENT_NAME" \
-  --event "$START_EVENT" >/dev/null
+finish() {
+  local status=$?
+  trap - EXIT
+  trap '' HUP INT TERM
+  if [[ "$status" -eq 0 ]]; then
+    "$AGENT_SIGNAL" done --session "$SESSION_ID" --agent "$AGENT_NAME" --event "$DONE_EVENT" >/dev/null
+  else
+    "$AGENT_SIGNAL" blocked --session "$SESSION_ID" --agent "$AGENT_NAME" --event "$BLOCKED_EVENT:$status" >/dev/null
+  fi
+  exit "$status"
+}
 
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+"$AGENT_SIGNAL" working --session "$SESSION_ID" --agent "$AGENT_NAME" --event "$START_EVENT" >/dev/null
 "$@"
-status=$?
-
-if [[ "$status" -eq 0 ]]; then
-  "$AGENT_SIGNAL" done \
-    --session "$SESSION_ID" \
-    --agent "$AGENT_NAME" \
-    --event "$DONE_EVENT" >/dev/null
-else
-  "$AGENT_SIGNAL" blocked \
-    --session "$SESSION_ID" \
-    --agent "$AGENT_NAME" \
-    --event "$BLOCKED_EVENT:$status" >/dev/null
-fi
-
-exit "$status"

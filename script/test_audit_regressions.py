@@ -5,8 +5,10 @@ import os
 import json
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -66,6 +68,28 @@ class CommandRunnerTests(unittest.TestCase):
                 self.assertTrue(lines[0].startswith("working "))
                 self.assertTrue(lines[1].startswith(signal + " "))
 
+    def test_ctrl_c_writes_one_final_signal_and_returns_130(self):
+        ready = self.root / "ready"
+        with subprocess.Popen(
+            ["/bin/bash", self.runner, "--session", "cancel", "--", "/bin/sh", "-c",
+             'touch "$1"; exec /bin/sleep 10', "fixture", ready],
+            env=self.environment, start_new_session=True,
+        ) as process:
+            try:
+                deadline = time.monotonic() + 3
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists())
+                os.killpg(process.pid, signal.SIGINT)
+                self.assertEqual(process.wait(timeout=3), 130)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+        lines = self.log.read_text().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[-1].startswith("blocked "))
+        self.assertIn("CommandFailed:130", lines[-1])
+
 
 class DiagnosticsArchiveTests(unittest.TestCase):
     def export_archive(self, root, source="fixture"):
@@ -105,6 +129,180 @@ class DiagnosticsArchiveTests(unittest.TestCase):
             with zipfile.ZipFile(root / "fixture.zip") as archive:
                 self.assertIsNone(archive.testzip())
                 self.assertEqual(archive.read("fixture/note.txt"), b"synthetic diagnostics")
+
+
+class AppInstallReplacementTests(unittest.TestCase):
+    def test_missing_hook_helper_stops_removal_before_deleting_the_app(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            app = home / "Applications/AgentSignalLight.app"
+            app.mkdir(parents=True)
+            marker = app / "previous"
+            marker.touch()
+            script = home / "script/uninstall_app.sh"
+            script.parent.mkdir()
+            shutil.copy2(ROOT / "script/uninstall_app.sh", script)
+            result = subprocess.run(
+                ["/bin/bash", str(script), "--remove-hooks", "--hook-home", str(home),
+                 "--no-kill", "--no-launchctl"],
+                cwd=home, env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+                capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("hook installer", result.stderr)
+            self.assertTrue(marker.is_file())
+
+    def test_replacement_keeps_previous_app_until_the_new_app_is_in_place(self):
+        for failing_step in ["copy", "swap", "lock", "kill-before-swap", "kill-after-swap", ""]:
+            with self.subTest(failing_step=failing_step), tempfile.TemporaryDirectory(prefix="asb-install-test-") as directory:
+                root = Path(directory)
+                installed = root / "installed/AgentSignalLight.app"
+                installed.mkdir(parents=True)
+                (installed / "old-version").touch()
+                source = root / "source/AgentSignalLight.app"
+                executable = source / "Contents/MacOS/AgentSignalLight"
+                executable.parent.mkdir(parents=True)
+                executable.touch(mode=0o700)
+                tools = root / "bin"
+                tools.mkdir()
+                commands = {
+                    "pkill": 'touch "$ASB_STOP_MARKER"',
+                    "plutil": "exit 0",
+                    "codesign": "exit 0",
+                    "ditto": '[[ "$ASB_TEST_INSTALL_FAILURE" != copy ]] || exit 9\n/bin/cp -R "$2" "$3"',
+                    "osascript": '''case "$ASB_TEST_INSTALL_FAILURE" in
+                    swap) exit 9 ;;
+                    kill-before-swap) kill -KILL "$PPID"; exit ;;
+                    kill-after-swap)
+                      /usr/bin/osascript "$@" || exit
+                      kill -KILL "$PPID"
+                      ;;
+                    *) exec /usr/bin/osascript "$@" ;;
+                    esac''',
+                }
+                for name, body in commands.items():
+                    executable_stub = tools / name
+                    executable_stub.write_text("#!/bin/bash\n" + body + "\n")
+                    executable_stub.chmod(0o700)
+                lock = installed.parent / ".agent-signal-install.lock"
+                if failing_step == "lock":
+                    subprocess.run(["/usr/bin/shlock", "-p", str(os.getpid()), "-f", str(lock)], check=True)
+                result = subprocess.run(
+                    ["/bin/bash", str(ROOT / "script/install_app.sh"), *([] if failing_step == "swap" else ["--no-open"]),
+                     "--source-app", str(source)],
+                    env=dict(os.environ, PATH=f"{tools}:/usr/bin:/bin",
+                             AGENT_SIGNAL_APP_INSTALL_DIR=str(installed.parent),
+                             ASB_STOP_MARKER=str(root / "stop-called"),
+                             ASB_TEST_INSTALL_FAILURE=failing_step),
+                    capture_output=True, text=True, timeout=5,
+                )
+                expected_status = {"copy": 9, "swap": 9, "lock": 1, "": 0,
+                                   "kill-before-swap": -signal.SIGKILL, "kill-after-swap": -signal.SIGKILL}
+                self.assertEqual(result.returncode, expected_status[failing_step], result.stderr)
+                self.assertFalse((root / "stop-called").exists())
+                installed_new = failing_step in ["", "kill-after-swap"]
+                self.assertEqual((installed / "old-version").exists(), not installed_new)
+                self.assertEqual((installed / "Contents/MacOS/AgentSignalLight").exists(), installed_new)
+                if not failing_step.startswith("kill-"):
+                    expected_remaining = [lock] if failing_step == "lock" else []
+                    self.assertEqual(list(installed.parent.glob(".agent-signal-install.*")), expected_remaining)
+
+
+class ReleaseSourceTests(unittest.TestCase):
+    def test_packaged_licenses_come_from_the_selected_build_directory(self):
+        source = (ROOT / "script/package_app.sh").read_text()
+        step = source[source.index('THIRD_PARTY_LICENSES_DIR='):source.index('cp "$VERSION_FILE" "$VERSION_RESOURCE"')]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ["Sparkle", "SweetCookieKit"]:
+                for build in [".build", "scratch space"]:
+                    license_path = root / build / "checkouts" / name / "LICENSE"
+                    license_path.parent.mkdir(parents=True)
+                    license_path.write_text(build + "/" + name)
+            for build in [".build", "scratch space"]:
+                resources = root / "app" / build
+                env = {"PATH": "/usr/bin:/bin", "ROOT_DIR": str(root), "APP_RESOURCES": str(resources),
+                       "AGENT_SIGNAL_LIGHT_STRICT_PACKAGE_VERIFY": "1"}
+                if build != ".build":
+                    env["AGENT_SIGNAL_LIGHT_SWIFT_SCRATCH_PATH"] = str(root / build)
+                subprocess.run(["/bin/bash", "-eu", "-c", step], env=env, timeout=5, check=True)
+                for name in ["Sparkle", "SweetCookieKit"]:
+                    packaged = resources / "ThirdPartyLicenses" / (name + "-LICENSE")
+                    self.assertEqual(packaged.read_text(), build + "/" + name)
+            (root / "scratch space/checkouts/Sparkle/LICENSE").unlink()
+            result = subprocess.run(["/bin/bash", "-eu", "-c", step], env=env, timeout=5, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_dmg_attribute_cleanup_skips_links_outside_the_image(self):
+        source = (ROOT / "script/package_dmg.sh").read_text()
+        cleanup = source[source.index('find "$STAGING_ROOT"'):source.index('\nplutil -lint "$STAGING_ROOT/')]
+        with tempfile.TemporaryDirectory() as root:
+            stage = Path(root) / "image"
+            stage.mkdir()
+            payload = stage / "Read Me.txt"
+            payload.touch()
+            external = Path(root) / "other"
+            external.mkdir()
+            (stage / "Applications").symlink_to(external)
+            commands = Path(root) / "xattr"
+            commands.write_text('#!/bin/bash\nprintf "%s\\n" "$@" >> "$LOG"\n')
+            commands.chmod(0o700)
+            log = Path(root) / "calls"
+            subprocess.run(["/bin/bash", "-eu", "-c", cleanup], check=True, timeout=5,
+                           env={"PATH": f"{root}:/usr/bin:/bin", "STAGING_ROOT": str(stage), "LOG": str(log)})
+            targets = log.read_text().splitlines()
+            self.assertIn(str(payload), targets)
+            self.assertNotIn(str(stage / "Applications"), targets)
+
+    def test_diagnostic_scratch_files_are_removed_even_on_failure(self):
+        source = (ROOT / "script/doctor.sh").read_text()
+        # Only exercise the temporary directory setup. Never query system services.
+        setup = source[source.index("DOCTOR_TMP_DIR="):source.index("\npass()")]
+        for status in [0, 5]:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                script = setup + '\nmkdir -p "$(mktemp -d)/Verify.app"\ntouch "$(mktemp -d)/state.json"\n'
+                result = subprocess.run(["/bin/bash", "-eu", "-c", script + f"exit {status}"],
+                                        env={"TMPDIR": directory, "PATH": "/bin:/usr/bin"}, timeout=5)
+                self.assertEqual(result.returncode, status)
+                self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_only_manifest_files_are_staged_and_verified(self):
+        import release_sources
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source, payload = root / "source", root / "payload"
+            (source / "script").mkdir(parents=True)
+            (source / "docs/audits").mkdir(parents=True)
+            (source / "script/release_sources.txt").write_text("docs/guide.md\n")
+            (source / "docs/guide.md").write_text("product guide")
+            (source / "docs/audits/local.md").write_text("local only")
+            release_sources.release_sources(source, payload)
+            self.assertFalse((payload / "docs/audits/local.md").exists())
+            release_sources.release_sources(source, payload, verify=True)
+            (payload / "docs/scratch.md").touch()
+            with self.assertRaisesRegex(ValueError, "Unexpected release source"):
+                release_sources.release_sources(source, payload, verify=True)
+            (source / "Sources/App").mkdir(parents=True)
+            (source / "Sources/App/Scratch.swift").touch()
+            with self.assertRaisesRegex(ValueError, "Build input missing"):
+                release_sources.release_sources(source, payload)
+
+    def test_appcast_rejects_tag_version_mismatch_before_signing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "script").mkdir()
+            shutil.copy(ROOT / "script/generate_appcast.sh", root / "script")
+            (root / "VERSION").write_text("VERSION=1.2.3\nBUILD=17\n")
+            (root / "archive.dmg").touch()
+            generator = root / "generate_appcast"
+            generator.write_text('#!/bin/sh\ntouch "$0.called"\n')
+            generator.chmod(0o700)
+            result = subprocess.run(["/bin/bash", str(root / "script/generate_appcast.sh")],
+                env={"PATH": "/usr/bin:/bin", "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v9.9.9",
+                     "SPARKLE_BIN_DIR": directory, "SPARKLE_UPDATE_ARCHIVE": str(root / "archive.dmg")},
+                capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("v1.2.3", result.stderr)
+            self.assertFalse((root / "generate_appcast.called").exists())
 
 
 class ReleaseIsolationTests(unittest.TestCase):

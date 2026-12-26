@@ -29,7 +29,7 @@ Windows 版沿用 CodexBar `Integrations/Linux` 的分层方式：C++ 控制器 
 | `qml/*Page.qml`、`SettingsWindow.qml` | 设置窗口：运行、用量、灯效、连接、通用、调试、关于 |
 | `qml/TrayPanel.qml`、`SystemMenu.qml` | 托盘的两种展示方式：卡片面板和系统菜单 |
 | `qml/FloatingSignal.qml` | 桌面悬浮灯：置顶、拖动、右下角自由缩放、三个角标、右键菜单、点击弹出浮层 |
-| `tests/` | `tst_signalmodel`（灯效）与 `tst_codex`（解析、状态存储、监控、显示规则），golden 数据由 Swift 源码生成（`tests/golden/generate.sh`）；`make_live_fixture.py` 生成合成 rollout 文件；`parity_strings.py` 用来对比 Swift 与 QML 的界面文案；`extract_translations.ps1` 从 `AppLanguage.swift` 重新生成 `translations.json` |
+| `tests/` | `tst_signalmodel`（灯效）与 `tst_codex`（解析、状态存储、监控、显示规则），golden 数据由 Swift 源码生成（`tests/golden/generate.sh`）；`make_live_fixture.py` 生成合成 rollout 文件；`parity_strings.py` 用来对比 Swift 与 QML 的界面文案；`extract_translations.ps1` 从 `AppLanguage.swift` 和 `tests/windows_strings.json` 重新生成 `translations.json` |
 
 ## 在 Windows 上构建
 
@@ -121,7 +121,7 @@ Integrations/Windows/dev-macos.sh capture
 | 液态玻璃 | 不提供，窗口保持不透明 | ✅ 有意不做：macOS 专属外观，Windows 版没有这个选项 |
 | 开机自启动（SMAppService） | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | ⚠️ 已实现，需要实机验收 |
 | 提示音（AVFoundation，可调音量） | `PlaySound` 从内存播放按音量缩放后的 WAV（`SoundFile`；新西兰录音已转成 WAV） | ✅ 按 `FloatingSignalWindowController` 自动播放：灯变为“已完成”时一声完成提示音，Agent 工作时绿灯每亮一次一声闪烁音；轻柔/标准/响亮三档音量（0.28/0.55/0.88）。已在实机上确认触发时机 |
-| 多语言（10 种） | `I18n` + `translations.json`（由 `tests/extract_translations.ps1` 从 `AppLanguage.swift` 生成） | ✅ 与 macOS 相同的方式：简体中文和英文每条都有；繁体中文、日语、韩语、西班牙语、法语、德语、葡萄牙语用 macOS 的翻译表（260 条），表里没有的文案显示英文。“跟随系统”按 macOS 的规则识别语言；数字（万/亿）、日期和字体随语言切换（微软雅黑 / 微软正黑体 / Yu Gothic UI / Malgun Gothic / Segoe UI）。对齐了 21 条英文写法以便命中翻译表。截图回归多了一组日语界面 |
+| 多语言（9 种） | `I18n` + `translations.json` | 简体中文和英文使用内联文案。繁体中文、日语、韩语、西班牙语、法语、德语、葡萄牙语共用 macOS 的词典，并补充 Windows 专用文案。跟随系统会解析到受支持的语言，缺少翻译的提示回退为英文。Windows 的非标准额度窗口、命令行路径提示和工具活动会在翻译后填入数值、目录或工具名。 |
 | Codex 日志监控（灯语） | `CodexActivityMonitor` + `SignalStore` + `ActivityDisplay` | ✅ 解析器（57 行样例 × 2 种默认来源）和状态存储（11 组事件序列）与 Swift 实现逐条比对；监控和显示规则有单元测试。已在 macOS 上对真实 `~/.codex` 只读运行过，但没有和 macOS 版逐项对比（当时 macOS 版关闭了 Codex 自动监控）。Windows 上的目录位置需要用 `--probe` 实机确认 |
 | 状态文件 `status.json`（与 CLI、Hook 共享） | `SignalStateFile`（`%LOCALAPPDATA%\Agent Signal Bar\SignalState\status.json`） | ✅ 键名与 macOS 版相同，能读 Swift 写出的文件（有测试）；加锁读写，读不到时不覆盖，内容损坏时按 macOS 版视为“状态不可信”。重启后状态保留，所以启动时和 macOS 版一样只记下日志位置、不回放历史 |
 | Claude Code Hook | `agent-signal.exe claude-hook` + `ClaudeHookInstaller` | ✅ Hook 解析与 Swift 实现逐条比对（46 组样例）；安装器有单元测试（保留其他设置、幂等、只删自己的条目、备份、拒绝损坏和符号链接的文件）。已在 Windows 实机上确认：Claude Code 按 exec 形式启动 `agent-signal.exe`，会话和事件实时进入灯语 |

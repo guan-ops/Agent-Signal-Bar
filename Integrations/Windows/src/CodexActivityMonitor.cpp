@@ -90,21 +90,25 @@ void ActivityMonitor::reset() {
     m_confirmedSessionIDs.clear();
     m_completedAt.clear();
     m_cachedFiles.clear();
+    m_pendingFiles.clear();
+    m_pendingPaths.clear();
+    m_startupBoundaries.clear();
+    m_servePending = true;
     m_lastFullScan.reset();
     m_primed = false;
 }
 
 PollResult ActivityMonitor::poll(qint64 now) {
-    PollResult result = pollFiles(now);
-    for (const SessionFile &file : std::as_const(m_cachedFiles))
+    const auto files = recentFiles(now);
+    PollResult result = pollFiles(now, files);
+    for (const SessionFile &file : files)
         result.files.append({QDir::toNativeSeparators(file.path), file.size, file.modifiedMs,
                              m_cursors.value(file.path).offset});
     return result;
 }
 
-PollResult ActivityMonitor::pollFiles(qint64 now) {
+PollResult ActivityMonitor::pollFiles(qint64 now, const QList<SessionFile> &files) {
     PollResult result;
-    const QList<SessionFile> files = recentFiles(now);
     result.connection.recentFiles = int(files.size());
     QSet<QString> unreadable(m_scanErrors.cbegin(), m_scanErrors.cend());
     for (const Root &root : std::as_const(m_roots)) {
@@ -147,7 +151,22 @@ PollResult ActivityMonitor::pollFiles(qint64 now) {
     }
 
     QList<Activity> activities;
-    for (const SessionFile &file : files) activities += parse(readNewLines(file, now), file);
+    for (const SessionFile &file : files) {
+        auto lines = readNewLines(file, now);
+        if (m_cursors.contains(file.path) && m_startupBoundaries.contains(file.path)) {
+            const SessionFile original = m_startupBoundaries.take(file.path);
+            if (original.bornMs == file.bornMs && (file.size > original.size
+                || (file.size == original.size && file.modifiedMs == original.modifiedMs))) {
+                const auto end = std::find_if(lines.cbegin(), lines.cend(), [&](const Line &l) { return l.endOffset > original.size; });
+                const auto count = std::distance(lines.cbegin(), end);
+                auto old = parse(lines.first(count), file);
+                sortByTimestamp(old);
+                for (const auto &activity : old) rememberCompletion(activity, now);
+                lines = lines.sliced(count);
+            }
+        }
+        activities += parse(lines, file);
+    }
     result.activities = accepted(std::move(activities), now);
     return result;
 }
@@ -164,7 +183,7 @@ std::optional<ActivityMonitor::SessionFile> ActivityMonitor::stat(const QString 
     return SessionFile{path, forcedAgent, info.size(), modified, ms(info.birthTime())};
 }
 
-QList<ActivityMonitor::SessionFile> ActivityMonitor::scanFiles() {
+QList<ActivityMonitor::SessionFile> ActivityMonitor::scanFiles(qint64 now) {
     m_scanErrors.clear();
     QList<SessionFile> candidates;
     QSet<QString> seen;
@@ -186,18 +205,31 @@ QList<ActivityMonitor::SessionFile> ActivityMonitor::scanFiles() {
     }
     std::stable_sort(candidates.begin(), candidates.end(),
                      [](const SessionFile &a, const SessionFile &b) { return a.modifiedMs > b.modifiedMs; });
-    if (candidates.size() > m_options.recentFileLimit) candidates = candidates.mid(0, m_options.recentFileLimit);
+    for (qsizetype i = m_options.recentFileLimit; i < candidates.size(); ++i) {
+        const auto &file = candidates.at(i);
+        if (now - file.modifiedMs > m_options.initialLookbackMs) break;
+        const auto cursor = m_cursors.constFind(file.path);
+        if (cursor != m_cursors.cend() && cursor->bornMs == file.bornMs && cursor->modifiedMs == file.modifiedMs
+            && cursor->offset == file.size) continue;
+        if (!m_pendingPaths.contains(file.path)) {
+            m_pendingFiles.append(file);
+            m_pendingPaths.insert(file.path);
+            if (!m_primed && !m_options.replaysInitialHistory) m_startupBoundaries.insert(file.path, file);
+        }
+    }
+    if (candidates.size() > m_options.recentFileLimit) candidates.resize(m_options.recentFileLimit);
     return candidates;
 }
 
 QList<ActivityMonitor::SessionFile> ActivityMonitor::recentFiles(qint64 now) {
+    if (m_options.recentFileLimit <= 0) return {};
     QList<SessionFile> files;
     if (m_lastFullScan && now - *m_lastFullScan < m_options.fullScanIntervalMs) {
         for (const SessionFile &cached : std::as_const(m_cachedFiles)) {
             if (auto refreshed = stat(cached.path, cached.forcedAgent)) files.append(*refreshed);
         }
     } else {
-        files = scanFiles();
+        files = scanFiles(now);
         QSet<QString> scanned;
         for (const SessionFile &f : std::as_const(files)) scanned.insert(f.path);
         // Keep a file the scan briefly missed (atomic replace in progress) while it exists.
@@ -211,6 +243,22 @@ QList<ActivityMonitor::SessionFile> ActivityMonitor::recentFiles(qint64 now) {
                      [](const SessionFile &a, const SessionFile &b) { return a.modifiedMs > b.modifiedMs; });
     if (files.size() > m_options.recentFileLimit) files = files.mid(0, m_options.recentFileLimit);
     m_cachedFiles = files;
+    if (m_primed && !m_pendingFiles.isEmpty()) {
+        if (m_servePending) {
+            QList<SessionFile> batch;
+            const auto count = std::min<qsizetype>(m_pendingFiles.size(), m_options.recentFileLimit);
+            for (qsizetype i = 0; i < count; ++i) {
+                const auto pending = m_pendingFiles.takeFirst();
+                m_pendingPaths.remove(pending.path);
+                if (auto current = stat(pending.path, pending.forcedAgent)) {
+                    batch.append(*current);
+                    files.removeIf([&](const SessionFile &f) { return f.path == pending.path; });
+                }
+            }
+            files = (batch + files).mid(0, m_options.recentFileLimit);
+        }
+        m_servePending = !m_servePending;
+    } else m_servePending = true;
     return files;
 }
 
@@ -228,8 +276,8 @@ QList<ActivityMonitor::Line> ActivityMonitor::completeLines(const QByteArray &da
     while (lineStart < data.size()) {
         const qsizetype newline = data.indexOf('\n', lineStart);
         if (newline < 0) break;
-        if (newline > lineStart) lines.append(Line{data.mid(lineStart, newline - lineStart)});
         nextOffset = startOffset + newline + 1;
+        if (newline > lineStart) lines.append(Line{data.mid(lineStart, newline - lineStart), nextOffset});
         lineStart = newline + 1;
     }
     if (dropLeadingPartial && !lines.isEmpty() && !data.startsWith('\n')) lines.removeFirst();
@@ -320,7 +368,7 @@ void ActivityMonitor::confirmSessionMetadata(const SessionFile &file) {
 }
 
 void ActivityMonitor::recordSessionMetadata(const QByteArray &line, const SessionFile &file) {
-    if (!line.contains("session_meta")) return; // cheap pre-filter; only session_meta lines match below
+    if (!line.contains("session_meta") && !line.contains("\\u")) return;
     if (auto id = sessionIDFromSessionMeta(line)) m_confirmedSessionIDs.insert(file.path, *id);
     if (auto agent = agentNameFromSessionMeta(line))
         m_agents.insert(file.path, file.forcedAgent.isEmpty() ? *agent : file.forcedAgent);
@@ -339,7 +387,7 @@ QList<Activity> ActivityMonitor::parse(const QList<Line> &lines, const SessionFi
     QList<Activity> activities;
     for (const Line &line : lines) {
         recordSessionMetadata(line.bytes, file);
-        if (line.bytes.contains("session_meta") && agentNameFromSessionMeta(line.bytes)) continue;
+        if ((line.bytes.contains("session_meta") || line.bytes.contains("\\u")) && agentNameFromSessionMeta(line.bytes)) continue;
         const QString agent = !file.forcedAgent.isEmpty() ? file.forcedAgent
                                                           : m_agents.value(file.path, QStringLiteral("codex-desktop"));
         if (!file.forcedAgent.isEmpty()) m_agents.insert(file.path, file.forcedAgent);

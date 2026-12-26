@@ -12,9 +12,19 @@ RowLayout {
         segmentWidth: (width - 4) / 2
         options: [{ value: "codex", label: "Codex" }, { value: "claude", label: "Claude" }]
     }
-    Icon {
-        name: "refresh"
-        size: 14
-        color: Theme.secondary
+    AsbButton {
+        readonly property string provider: App.prefs.usagePlatform === "claude" ? "claude" : "codex"
+        readonly property var usage: App.usage[provider]
+        readonly property var quota: App.quota[provider]
+        icon: "refresh"
+        implicitWidth: 28
+        enabled: App.liveData && !App.paused && !!usage && !usage.scanning && (!quota || !quota.fetching)
+        Accessible.role: Accessible.Button
+        Accessible.name: Theme.t("刷新用量", "Refresh usage")
+        Accessible.onPressAction: if (enabled) clicked()
+        onClicked: {
+            App.refreshUsage()
+            App.refreshQuota(provider)
+        }
     }
 }

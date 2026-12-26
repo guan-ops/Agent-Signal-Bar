@@ -534,3 +534,165 @@ final class CodexNoncontributingDuplicateTests: XCTestCase {
         }
     }
 }
+
+extension CodexNoncontributingDuplicateTests {
+    func testWhitespaceAfterJSONSeparatorsDoesNotChangeUsage() throws {
+        for spaced in [false, true] {
+            let f = try Fixture()
+            defer { f.remove() }
+            let p = try f.writeUsage("job", id: "team", total: 300)
+            if spaced {
+                let json = try String(contentsOf: p, encoding: .utf8).replacingOccurrences(of: "\":", with: "\": ")
+                for row in json.split(separator: "\n") { _ = try JSONSerialization.jsonObject(with: Data(row.utf8)) }
+                try json.write(to: p, atomically: true, encoding: .utf8)
+            }
+            let report = try f.scan()
+
+            XCTAssertEqual(report.summary?.totalTokens, 300)
+        }
+    }
+
+    func testMalformedHistoricalCountersDoNotBecomeValidIntegerPrefixes() throws {
+        for bad in ["1e100", "1.5", "-1", "true", "9007199254740993"] {
+            let f = try Fixture()
+            defer { f.remove() }
+            let p = try f.writeUsage("job", id: "team", total: 300)
+            let json = try String(contentsOf: p, encoding: .utf8).replacingOccurrences(
+                of: #""input_tokens":300,"output_tokens":0,"total_tokens":300"#,
+                with: #""input_tokens":\#(bad),"output_tokens":7"#)
+            try json.write(to: p, atomically: true, encoding: .utf8)
+            let line = try XCTUnwrap(json.split(separator: "\n").last)
+            let fast = try XCTUnwrap(CodexTokenActivityFastParser.parseTokenCountLine(Data(line.utf8)))
+            XCTAssertEqual(fast.total?.effectiveTotalTokens, 7, bad)
+            XCTAssertEqual(try f.scan().summary?.totalTokens, 7, bad)
+        }
+    }
+
+    func testPartialCumulativeCountersSurviveAppendAndParentSnapshotReconciliation() throws {
+        for invalid in ["input_tokens", "output_tokens", "cached_input_tokens"] {
+            for (withLast, finalHasLast) in [(false, false), (true, false), (false, true), (true, true)] {
+                let f = try Fixture()
+                defer { f.remove() }
+                let parent = try f.writeUsage("a", id: "parent", total: 300)
+                let child = try f.writeUsage("b", id: "child", total: 300, forkedFrom: "parent",
+                                             metadataTimestamp: "2026-09-02T08:05:00Z")
+                func event(_ minutes: String, _ counters: [String: Int], last: Bool = false) throws -> String {
+                    let values = String(decoding: try JSONSerialization.data(withJSONObject: counters), as: UTF8.self)
+                    let step = minutes == "01" ? 2 : 3
+                    let tail = last ? #","last_token_usage":{"input_tokens":5,"cached_input_tokens":\#(step),"output_tokens":\#(step)}"# : ""
+                    return #"{"timestamp":"2026-09-02T08:\#(minutes):00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":\#(values)\#(tail)}}}"# + "\n"
+                }
+                func header(_ file: URL) throws -> String {
+                    try String(contentsOf: file, encoding: .utf8).split(separator: "\n").prefix(2).joined(separator: "\n") + "\n"
+                }
+                var middle = ["input_tokens": 105, "cached_input_tokens": 22, "output_tokens": 12]
+                middle[invalid] = 9_007_199_254_740_993
+                let first = try event("00", ["input_tokens": 100, "cached_input_tokens": 20, "output_tokens": 10])
+                let next = try event("01", middle, last: withLast)
+                let final = try event("02", ["input_tokens": 110, "cached_input_tokens": 25, "output_tokens": 15],
+                                      last: finalHasLast)
+                let fork = try event("06", ["input_tokens": 120, "cached_input_tokens": 28, "output_tokens": 20])
+                let childHeader = try header(child)
+                try FileManager.default.removeItem(at: child)
+                try (header(parent) + first + next).write(to: parent, atomically: true, encoding: .utf8)
+                let missing = withLast ? 0 : (invalid == "input_tokens" ? 5 : invalid == "output_tokens" ? 2 : 0)
+                XCTAssertEqual(try f.scan().summary?.totalTokens, 117 - missing, invalid)
+                try f.append(final, to: parent)
+                let parentReport = try f.scan()
+                XCTAssertEqual(parentReport.summary?.totalTokens, 125, invalid)
+                let expected = try XCTUnwrap(CostUsagePricing.codexCostUSD(
+                    model: "gpt-5", inputTokens: 110, cachedInputTokens: 25, outputTokens: 15))
+                XCTAssertEqual(try XCTUnwrap(parentReport.summary?.totalCostUSD), expected, accuracy: 0.00000001)
+                let packed = try XCTUnwrap(f.cache().days.values.first?.values.first)
+                XCTAssertEqual(Array(packed.prefix(3)), [110, 25, 15], invalid)
+                try (childHeader + fork).write(to: child, atomically: true, encoding: .utf8)
+                for _ in 0..<2 { XCTAssertEqual(try f.scan().summary?.totalTokens, 140, invalid) }
+                let merged = try XCTUnwrap(f.cache().days.values.first?.values.first)
+                XCTAssertEqual(Array(merged.prefix(3)), [120, 28, 20], invalid)
+            }
+        }
+    }
+
+    func testRecoveredCacheLargerThanCurrentInputRepricesEarlierRowsAfterAppend() throws {
+        for withLast in [false, true] {
+            let f = try Fixture()
+            defer { f.remove() }
+            let file = try f.writeUsage("small-final", id: "small-final", total: 300)
+            let header = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").prefix(2)
+                .joined(separator: "\n").replacingOccurrences(of: "gpt-5", with: "gpt-5.5")
+            let first = #"{"timestamp":"2026-09-02T08:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100000,"cached_input_tokens":20000,"output_tokens":10000}}}}"#
+            let second = #"{"timestamp":"2026-09-02T08:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":109000,"cached_input_tokens":null,"output_tokens":12000}}}}"#
+            let turn = withLast ? #","last_token_usage":{"input_tokens":1000,"cached_input_tokens":1000,"output_tokens":3000}"# : ""
+            let third = #"{"timestamp":"2026-09-02T08:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":110000,"cached_input_tokens":25000,"output_tokens":15000}\#(turn)}}}"#
+            try (header + "\n" + first + "\n" + second + "\n").write(to: file, atomically: true, encoding: .utf8)
+            XCTAssertEqual(try f.scan().summary?.totalTokens, 121000)
+            try f.append(third + "\n", to: file)
+            for _ in 0..<2 {
+                let summary = try XCTUnwrap(f.scan().summary)
+                XCTAssertEqual(summary.totalTokens, 125000)
+                let counts = try XCTUnwrap(f.cache().days.values.first?.values.first)
+                XCTAssertEqual(Array(counts.prefix(3)), [110000, 25000, 15000])
+                XCTAssertEqual(try XCTUnwrap(summary.totalCostUSD), 0.8875, accuracy: 0.00000001)
+            }
+        }
+    }
+
+    func testTokenTotalOnlyRetainsUnpricedTokens() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let p = try f.writeUsage("job", id: "team", total: 300)
+        let json = try String(contentsOf: p, encoding: .utf8).replacingOccurrences(
+            of: #""input_tokens":300,"output_tokens":0,"#, with: "")
+        try json.write(to: p, atomically: true, encoding: .utf8)
+        let report = try f.scan()
+
+        XCTAssertEqual(report.summary?.totalTokens, 300)
+        XCTAssertEqual(report.summary?.totalInputTokens, 0)
+        XCTAssertEqual(report.summary?.totalOutputTokens, 0)
+        XCTAssertNil(report.summary?.totalCostUSD)
+        XCTAssertEqual(report.data.first?.modelBreakdowns?.first?.unpricedTokens, 300)
+        XCTAssertEqual(try f.scan().summary?.totalTokens, 300)
+    }
+
+    func testMixedCountersKeepTotalsSeparateFromItemizedPricingAcrossAppends() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let p = try f.writeUsage("job", id: "team", total: 300)
+        let header = try String(contentsOf: p, encoding: .utf8).split(separator: "\n").prefix(2)
+        func event(_ info: String) -> String {
+            #"{"timestamp":"2026-09-02T08:00:00Z","type":"event_msg","payload":{"type":"token_count","info": \#(info)}}"# + "\n"
+        }
+        let totalOnly = event(#"{"total_token_usage":{"total_tokens":300}}"#)
+        try (header.joined(separator: "\n") + "\n" + totalOnly + totalOnly).write(
+            to: p, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try f.scan().summary?.totalTokens, 300)
+        let split = event(#"{"total_token_usage":{"input_tokens":310,"output_tokens":30},"last_token_usage":{"input_tokens":10,"output_tokens":30}}"#)
+        let rest = event(#"{"total_token_usage":{"total_tokens":360}}"#)
+        try f.append(split + rest, to: p)
+        for _ in 0..<2 {
+            let result = try f.scan()
+            XCTAssertEqual(result.summary?.totalTokens, 360)
+            XCTAssertEqual(result.summary?.totalInputTokens, 10)
+            XCTAssertEqual(result.summary?.totalOutputTokens, 30)
+            XCTAssertEqual(result.data.first?.modelBreakdowns?.first?.unpricedTokens, 320)
+            XCTAssertGreaterThan(result.summary?.totalCostUSD ?? 0, 0)
+        }
+    }
+
+    func testMissingModelDoesNotInventAPrice() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let p = try f.writeUsage("job", id: "team", total: 300)
+        let json =
+            try String(contentsOf: p, encoding: .utf8).split(separator: "\n").filter { !$0.contains("turn_context") }
+            .joined(separator: "\n") + "\n"
+        try json.write(to: p, atomically: true, encoding: .utf8)
+        let report = try f.scan()
+        let model = try XCTUnwrap(report.data.first?.modelBreakdowns?.first)
+
+        XCTAssertEqual(model.modelName, "unknown")
+        XCTAssertEqual(model.totalTokens, 300)
+        XCTAssertNil(model.costUSD)
+        XCTAssertTrue(model.hasUnpricedUsage)
+    }
+}

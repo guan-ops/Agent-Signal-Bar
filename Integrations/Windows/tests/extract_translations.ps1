@@ -1,5 +1,6 @@
 # Regenerates Integrations/Windows/translations.json from the macOS translation tables
-# (AppLocalization.uiText, signalNames and signalSummaries in AppLanguage.swift):
+# (AppLocalization.uiText, signalNames and signalSummaries in AppLanguage.swift)
+# plus Windows-specific strings and aliases in windows_strings.json.
 #
 #   powershell -ExecutionPolicy Bypass -File Integrations\Windows\tests\extract_translations.ps1
 #
@@ -41,6 +42,30 @@ foreach ($line in [System.IO.File]::ReadAllLines((Resolve-Path $Swift), [System.
     }
 }
 if ($count -lt 200) { throw "only $count entries found; has AppLanguage.swift changed shape?" }
+
+# String values are aliases for shared keys. Objects supply one value per language.
+$windows = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'windows_strings.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+foreach ($property in $windows.PSObject.Properties) {
+    $key = $property.Name
+    if ($byEnglish.Contains($key)) { throw "Windows key already in Swift table: $key" }
+    if ($property.Value -is [string]) {
+        $ref = $property.Value
+        if (-not $byEnglish.Contains($ref)) { throw "unknown translation alias: $ref" }
+        $byEnglish[$key] = $byEnglish[$ref]
+    } else {
+        $values = @{}
+        foreach ($code in $languages.Values) {
+            $value = $property.Value.$code
+            if ([string]::IsNullOrWhiteSpace($value)) { throw "missing $code translation for $key" }
+            if ([regex]::Matches($key, '%1').Count -ne [regex]::Matches($value, '%1').Count) {
+                throw "placeholder mismatch in $code translation for $key"
+            }
+            $values[$code] = $value
+        }
+        $byEnglish[$key] = $values
+    }
+    $count++
+}
 
 $result = [ordered]@{}
 foreach ($code in $languages.Values) {

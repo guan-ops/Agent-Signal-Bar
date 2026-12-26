@@ -57,6 +57,9 @@ jobs:
         run: |
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s script -p 'test_*.py'
 
+      - name: Check release source manifest
+        run: python3 -B script/release_sources.py "$RUNNER_TEMP/asb-release-inputs"
+
       - name: Run Swift tests
         run: swift test
 

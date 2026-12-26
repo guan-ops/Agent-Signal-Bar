@@ -70,6 +70,10 @@ MACOS_UNIVERSAL_BASENAME="${RELEASE_BASENAME}-v${APP_VERSION}-macos-universal"
 MACOS_UNIVERSAL_ARCHIVE="$DIST_DIR/${MACOS_UNIVERSAL_BASENAME}.zip"
 MACOS_UNIVERSAL_DMG="$DIST_DIR/${MACOS_UNIVERSAL_BASENAME}.dmg"
 
+rm -rf "$PAYLOAD_DIR"
+mkdir -p "$PAYLOAD_DIR/dist/bin"
+/usr/bin/python3 "$ROOT_DIR/script/release_sources.py" "$PAYLOAD_DIR"
+
 PACKAGE_APP_DIST_DIR="$(mktemp -d /tmp/agent-signal-light-package.XXXXXX)"
 trap 'rm -rf "$PACKAGE_APP_DIST_DIR"' EXIT
 APP_BUNDLE="$(
@@ -84,31 +88,14 @@ agent_signal_verify_binary_archs "$APP_BUNDLE/Contents/MacOS/$APP_NAME" "$RELEAS
 agent_signal_verify_binary_archs "$APP_BUNDLE/Contents/Resources/dist/bin/agent-signal-light" "$RELEASE_ARCHS" "bundled agent-signal-light CLI"
 agent_signal_verify_binary_archs "$ROOT_DIR/dist/bin/agent-signal-light" "$RELEASE_ARCHS" "release agent-signal-light CLI"
 agent_signal_verify_binary_archs "$ROOT_DIR/dist/bin/agent-signal-icon-preview" "$RELEASE_ARCHS" "release icon preview CLI"
-"$ROOT_DIR/dist/bin/agent-signal-icon-preview" "$ROOT_DIR/dist/status-icon-preview" >/dev/null
-
-rm -rf "$PAYLOAD_DIR"
-mkdir -p "$PAYLOAD_DIR/dist/bin"
-
-cp "$ROOT_DIR/Package.swift" "$PAYLOAD_DIR/Package.swift"
-cp "$ROOT_DIR/README.md" "$PAYLOAD_DIR/README.md"
-for root_file in LICENSE NOTICE ASSET_LICENSES.md TRADEMARKS.md CHANGELOG.md VERSION; do
-  cp "$ROOT_DIR/$root_file" "$PAYLOAD_DIR/$root_file"
-done
-if [[ -f "$ROOT_DIR/README.zh-CN.md" ]]; then
-  cp "$ROOT_DIR/README.zh-CN.md" "$PAYLOAD_DIR/README.zh-CN.md"
-fi
-cp -R "$ROOT_DIR/Sources" "$PAYLOAD_DIR/Sources"
-cp -R "$ROOT_DIR/Tests" "$PAYLOAD_DIR/Tests"
-cp -R "$ROOT_DIR/script" "$PAYLOAD_DIR/script"
-cp -R "$ROOT_DIR/scripts" "$PAYLOAD_DIR/scripts"
-cp -R "$ROOT_DIR/docs" "$PAYLOAD_DIR/docs"
 cp -R "$APP_BUNDLE" "$PAYLOAD_DIR/dist/$APP_NAME.app"
 rm -rf "$DIST_DIR/$APP_NAME.app"
 ditto --norsrc --noextattr "$APP_BUNDLE" "$DIST_DIR/$APP_NAME.app"
 cp "$ROOT_DIR/dist/bin/agent-signal-light" "$PAYLOAD_DIR/dist/bin/agent-signal-light"
 cp "$ROOT_DIR/dist/bin/agent-signal" "$PAYLOAD_DIR/dist/bin/agent-signal"
 cp "$ROOT_DIR/dist/bin/agent-signal-icon-preview" "$PAYLOAD_DIR/dist/bin/agent-signal-icon-preview"
-cp -R "$ROOT_DIR/dist/status-icon-preview" "$PAYLOAD_DIR/dist/status-icon-preview"
+"$ROOT_DIR/dist/bin/agent-signal-icon-preview" "$PAYLOAD_DIR/dist/status-icon-preview" >/dev/null
+ditto --norsrc "$PAYLOAD_DIR/dist/status-icon-preview" "$DIST_DIR/status-icon-preview"
 printf "packaged-release\n" >"$PAYLOAD_DIR/dist/.packaged-release"
 
 find "$PAYLOAD_DIR" -type d -name __pycache__ -prune -exec rm -rf {} +
@@ -125,7 +112,8 @@ chmod +x "$PAYLOAD_DIR/dist/bin/agent-signal-light" \
   "$PAYLOAD_DIR/script/"*.py
 
 plutil -lint "$PAYLOAD_DIR/dist/$APP_NAME.app/Contents/Info.plist" >/dev/null
-VERIFY_APP="$(mktemp -d)/$APP_NAME.app"
+VERIFY_APP="$PACKAGE_APP_DIST_DIR/verify/$APP_NAME.app"
+mkdir -p "$(dirname "$VERIFY_APP")"
 ditto --norsrc "$PAYLOAD_DIR/dist/$APP_NAME.app" "$VERIFY_APP"
 codesign --verify --deep --strict --verbose=2 "$VERIFY_APP" >/dev/null
 

@@ -6,6 +6,58 @@ import AgentSignalLightCore
 
 @MainActor
 final class CodexCreditsPresentationTests: XCTestCase {
+    func testFractionalCreditCountsAndScaledHalfTies() {
+        let en = Locale(identifier: "en_US"), de = Locale(identifier: "de_DE")
+        XCTAssertEqual(CodexCreditsDisplay.number(.nan, locale: en), "—")
+        XCTAssertEqual(CodexCreditsDisplay.number(-1, locale: en), "—")
+        XCTAssertEqual(CodexCreditsDisplay.number(0, locale: en), "0")
+        XCTAssertEqual(CodexCreditsDisplay.number(0.0000001, locale: en), "<0.000001")
+        XCTAssertEqual(CodexCreditsDisplay.number(0.995, locale: en), "0.995")
+        XCTAssertEqual(CodexCreditsDisplay.number(0.9999999, locale: en), "0.9999999")
+        XCTAssertEqual(CodexCreditsDisplay.number(999.9999999, locale: de), "999,9999999")
+        XCTAssertEqual(CodexCreditsDisplay.number(1.0.nextDown, locale: de), "<1")
+        XCTAssertEqual(CodexCreditsDisplay.badgeText(0.9999999), "<1c")
+        XCTAssertEqual(CodexCreditsDisplay.number(999.995, locale: de), "999,995")
+        XCTAssertEqual(CodexCreditsDisplay.number(100 - 99.8, locale: en), "0.2")
+        XCTAssertEqual(CodexCreditsDisplay.number(1234.56, locale: de), "1.234,56")
+        for (n, expected) in [(0.0, "0c"), (0.75, "<1c"), (12.5, "12c"), (999.995, "999c"),
+                              (1050, "1.0Kc"), (1150, "1.2Kc"), (1250, "1.2Kc"), (1450, "1.4Kc"),
+                              (9950, "10.0Kc"), (999949, "999.9Kc"), (999950, "1.0Mc"), (1150000, "1.2Mc")] {
+            XCTAssertEqual(CodexCreditsDisplay.badgeText(n), expected, "\(n)")
+        }
+    }
+
+    func testSwitchTitlesPreserveBothEndsAndUseStableNumbersForCollisions() {
+        func account(_ label: String, order: Int) -> CodexAccountProfile {
+            .init(id: UUID(), label: label, email: "hidden@example.invalid", accountID: "internal",
+                  credentialKind: .oauth, planName: nil, authFingerprint: "fixture",
+                  credentialReference: nil, authDataBase64: nil, managedHomePath: nil,
+                  createdAt: Date(timeIntervalSince1970: Double(order)), updatedAt: Date())
+        }
+        let prefix = String(repeating: "工作空间", count: 9)
+        let rows = AccountSwitchOptions.codex([account("Home", order: 1),
+                                               account(prefix + " East", order: 2),
+                                               account(prefix + " West", order: 3)])
+        XCTAssertEqual(rows[0].title, "Home")
+        XCTAssertTrue(rows[1].title.hasPrefix("工作空间") && rows[1].title.hasSuffix(" East"))
+        XCTAssertTrue(rows[2].title.hasSuffix(" West"))
+        let a = account(prefix + " East " + prefix, order: 1)
+        let b = account(prefix + " West " + prefix, order: 2)
+        let c = account(a.displayName, order: 3)
+        let compact = AccountSwitchOptions.codex([c, a, b])
+        let full = AccountSwitchOptions.codex([a, b, c], compact: false)
+        XCTAssertEqual(compact.map(\.account.id), [c.id, a.id, b.id])
+        XCTAssertEqual(Set(compact.map(\.title)).count, 3)
+        for (index, item) in full.enumerated() {
+            let title = compact.first { $0.account.id == item.account.id }?.title ?? ""
+            XCTAssertTrue(title.hasPrefix("#\(index + 1) · "))
+            XCTAssertTrue(item.title.hasPrefix("#\(index + 1) · "))
+            XCTAssertTrue(item.title.hasSuffix(item.account.displayName))
+            XCTAssertLessThanOrEqual(title.count, 30)
+            XCTAssertFalse(title.contains("@") || title.contains("internal"))
+        }
+    }
+
     // XCTest builds every test instance when the run starts; a stored `now` would be minutes old by
     // the time a late test hydrates its snapshot, which the model then correctly treats as stale.
     private lazy var now = Date()
@@ -61,6 +113,54 @@ final class CodexCreditsPresentationTests: XCTestCase {
             XCTAssertThrowsError(try parse(text))
         }
     }
+    func testInvalidMonthlyAmountsAndResetsNeverCreateAUsableCreditCap() throws {
+        func parse(_ body: String) throws -> CodexCreditStatus? {
+            let response = try JSONDecoder().decode(CodexUsageResponse.self, from: Data(body.utf8))
+            return try CodexRateLimitFetcher.usageStatus(from: response, updatedAt: now, source: .oauth).credits
+        }
+        for body in [#"{"individual_limit":{"limit":100,"used":-5}}"#,
+                     #"{"individual_limit":{"limit":100,"remaining_percent":101}}"#,
+                     #"{"individual_limit":{"limit":100,"used":5,"resets_at":"bad"}}"#,
+                     #"{"individual_limit":{"limit":100,"used":5,"resetsAt":0}}"#] {
+            XCTAssertThrowsError(try parse(body))
+        }
+        let independent = try parse(#"{"individual_limit":{"limit":100,"used":5,"resets_at":"bad"},"credits":{"balance":12.5}}"#)
+        XCTAssertEqual(independent?.remaining, 12.5)
+        XCTAssertNil(independent?.limit)
+        XCTAssertEqual(try parse(#"{"individual_limit":{"limit":100,"used":5,"resets_at":null}}"#)?.remaining, 95)
+    }
+
+    func testExpiredMonthlyCreditsLoseTheirDisplayedAmountAtReset() {
+        let monthly = CodexCreditStatus(title: "Monthly", used: 40, limit: 100, remaining: 60,
+                                        remainingPercent: 60, resetsAt: now, updatedAt: now.addingTimeInterval(-15), balance: 8)
+        XCTAssertEqual(CodexCreditsDisplay.displayedRemaining(monthly, now: now.addingTimeInterval(-1)), 60)
+        XCTAssertNil(CodexCreditsDisplay.displayedRemaining(monthly, now: now))
+        XCTAssertFalse(CodexCreditsDisplay.isFresh(monthly, fetchState: state(), now: now))
+        XCTAssertEqual(CodexCreditsDisplay.displayedRemaining(credits(0), now: now), 0)
+    }
+
+    func testCreditsFallbackNoticeTracksActualCodexBadgeVisibilityAndWindowReset() throws {
+        let reset = now.addingTimeInterval(30)
+        let f = try CreditFixture(quota: quota(0, reset: reset), credits: credits(), state: state())
+        defer { f.clean() }
+        let model = f.model()
+        XCTAssertTrue(model.showsCodexCreditsFallbackNotice(at: now))
+        XCTAssertFalse(model.showsCodexCreditsFallbackNotice(at: reset))
+        model.isFloatingSignalQuotaBadgeEnabled = false
+        XCTAssertFalse(model.showsCodexCreditsFallbackNotice(at: now))
+        model.isFloatingSignalQuotaBadgeEnabled = true
+        model.isFloatingSignalEnabled = false
+        XCTAssertFalse(model.showsCodexCreditsFallbackNotice(at: now))
+        model.isFloatingSignalEnabled = true
+        model.isMonitoringPaused = true
+        XCTAssertFalse(model.showsCodexCreditsFallbackNotice(at: now))
+        model.isMonitoringPaused = false
+        XCTAssertTrue(model.showsCodexCreditsFallbackNotice(at: now))
+        model.selectSignalLightProvider(.claude)
+        XCTAssertFalse(model.showsCodexCreditsFallbackNotice(at: now))
+        XCTAssertEqual(model.latestCodexCredits?.remaining, 125.5)
+    }
+
     func testBalanceCacheHydratesAndAccountChangeClearsAllCreditSurfaces() throws {
         let f = try CreditFixture(quota: quota(0), credits: credits(), state: state()); defer { f.clean() }
         let model = f.model()

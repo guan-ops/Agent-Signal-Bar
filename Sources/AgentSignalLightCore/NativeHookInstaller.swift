@@ -49,7 +49,7 @@ public struct NativeHookInstaller: Sendable {
                 try FileManager.default.createDirectory(at: plan.spec.path.deletingLastPathComponent(), withIntermediateDirectories: true)
                 var backup: URL?
                 if plan.original != nil {
-                    let url = plan.spec.path.appendingPathExtension("bak-\(UUID().uuidString)")
+                    let url = plan.spec.path.appendingPathExtension(Self.backupExtension + UUID().uuidString)
                     try requireUnchanged(plan.spec.path, plan.original)
                     try FileManager.default.copyItem(at: plan.spec.path, to: url)
                     guard try read(url)?.data == plan.original?.data else { throw failure("Backup changed during creation") }
@@ -119,12 +119,12 @@ public struct NativeHookInstaller: Sendable {
     }
 
     public static let retainedBackups = 5
-    /// Best effort: keep the newest owned `.bak-*` siblings so repeated repairs do not
-    /// accumulate copies of the user's settings. Never follows links or touches other files.
+    private static let backupExtension = "bak-agent-signal-bar-"
     private func pruneBackups(of config: URL) {
-        let directory = config.deletingLastPathComponent(), prefix = config.lastPathComponent + ".bak-"
+        let directory = config.deletingLastPathComponent(), prefix = config.lastPathComponent + "." + Self.backupExtension
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
         let backups = names.filter { $0.hasPrefix(prefix) }.compactMap { name -> (URL, Int64)? in
+            guard UUID(uuidString: String(name.dropFirst(prefix.count))) != nil else { return nil }
             let url = directory.appendingPathComponent(name)
             var st = stat()
             guard lstat(url.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid() else { return nil }

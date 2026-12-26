@@ -15,8 +15,8 @@
 // keep the last; a message logged by both a parent and a subagent file counts once.
 //
 // Simplified from macOS: no incremental append parsing or on-disk cache (unchanged files are
-// memoized in memory), no paginated-history recovery, no Codex priority pricing and no Pi
-// sessions.
+// memoized in memory), no paginated-history recovery, Codex Fast mode only from explicit
+// service tiers in JSONL (no trace database lookup), and no Pi sessions.
 #pragma once
 
 #include "UsagePricing.h"
@@ -81,10 +81,19 @@ struct Report {
     QList<Session> sessions; // newest activity first
     int files = 0;
     int excludedSessions = 0; // Codex copies that disagree
+    QStringList sourceRoots; // internal only, used for local change notifications
+    bool readFailed = false;
+    bool replacedSession = false; // a known Codex session id changed at the same path
+    // A readable file ended mid-record or contains an oversized usage row.
+    // Confirmed rows can be shown with a
+    // warning only if no file I/O error or ambiguous session is involved.
+    bool incompleteTail = false;
 };
 
 struct CodexTotals {
     qint64 input = 0, cached = 0, output = 0;
+    qint64 unclassified = 0; // a total was logged without its component counts
+    qint64 count() const { return input + output + unclassified; }
     bool operator==(const CodexTotals &) const = default;
 };
 
@@ -95,6 +104,11 @@ public:
         QString model;
         qint64 input = 0, cached = 0, output = 0;
         qint64 timestampMs = 0;
+        qint64 unclassified = 0;
+        bool isFast = false;
+        bool isUltrafast = false;
+        bool cacheWasMissing = false;
+        bool operator==(const Row &) const = default;
     };
     struct FileResult {
         QString sessionId;
@@ -102,23 +116,26 @@ public:
         QList<Row> rows;
         // A fork whose parent log was not found: scan() parses it again once the parent shows up.
         QString missingForkParent;
+        bool oversized = false; // readable line, but beyond the billing parser's limit
     };
     struct ForkBaseline {
         bool resolved = false;
         bool parentMissing = false; // no log of the parent session (vs. no fork time to look up)
         std::optional<CodexTotals> totals;
+        bool oversized = false;
     };
     using Resolver = std::function<ForkBaseline(const QString &parentId, const QString &forkedAt)>;
 
     // `roots`: folders holding rollout-*.jsonl files (searched recursively).
     explicit CodexScanner(QStringList roots);
     void clearMemo();
+    bool matchesLastScan(qint64 nowMs, int days) const;
     Report scan(qint64 nowMs, int days, const ModelsDevCatalog *catalog);
 
-    // parseCodexFileCancellable for one file (no resolver: forks are left unresolved). `readOk` is
-    // false when the file could not be read in full; scan() does not cache such a result.
+    // An interrupted counter sets readOk to false. An unidentified final
+    // object also sets incompleteTail so scan() can check for lost rows.
     static FileResult parseFile(const QString &path, const DayRange &range, const Resolver &resolver = {},
-                                bool *readOk = nullptr);
+                                bool *readOk = nullptr, bool *incompleteTail = nullptr);
 
 private:
     struct Memo;
@@ -139,6 +156,8 @@ public:
         qint64 costNanos = 0;
         bool costPriced = false;
         bool incomplete = false;
+        bool isFast = false;
+        bool operator==(const Row &) const = default;
     };
 
     // `roots`: projects folders (searched recursively) or single .jsonl files.
@@ -147,10 +166,12 @@ public:
     // session) are found. Called on the scanning thread.
     explicit ClaudeScanner(std::function<QStringList()> roots);
     void clearMemo();
+    bool matchesLastScan(qint64 nowMs, int days, const QStringList &previousRoots) const;
     Report scan(qint64 nowMs, int days, const ModelsDevCatalog *catalog);
 
     static QList<Row> parseFile(const QString &path, const DayRange &range, const ModelsDevCatalog *catalog,
-                                bool *readOk = nullptr);
+                                bool *readOk = nullptr, bool *incompleteTail = nullptr,
+                                bool *oversizedAssistant = nullptr);
     // ClaudeHistoryRoots.projects for Windows (%APPDATA%\Claude stands in for Application Support).
     static QStringList defaultRoots(const QString &home, const QString &configDirEnv, const QString &appData);
 

@@ -151,6 +151,33 @@ struct UsageAccountCard<Actions: View, Details: View, Messages: View>: View {
     }
 }
 
+/// Re-evaluate only the affected quota rows at reset, even if no network response arrives.
+/// Sleep until the next deadline. SwiftUI cancels the task when the view leaves or its dates change.
+struct QuotaWindowTimeline<Content: View>: View {
+    let dates: [Date?]
+    @ViewBuilder let content: (Date) -> Content
+    @State private var lastWake = Date.distantPast
+
+    var body: some View {
+        let now = Date()
+        let deadlines = Set(dates.compactMap { $0 }).sorted()
+        content(max(lastWake, now))
+            .task(id: deadlines) {
+                for deadline in deadlines where deadline > now {
+                    do {
+                        while deadline.timeIntervalSinceNow > 0 {
+                            // Bound very distant dates and re-check the wall clock after sleep.
+                            let delay = min(86_400, max(0, deadline.timeIntervalSinceNow))
+                            try await Task.sleep(for: .seconds(delay))
+                        }
+                    } catch { return }
+                    guard !Task.isCancelled else { return }
+                    lastWake = Date()
+                }
+            }
+    }
+}
+
 /// One quota window: name and remaining share, a meter when the percent is known, and the reset.
 struct UsageQuotaWindowTile: View {
     let language: AppLanguage
@@ -180,7 +207,7 @@ struct UsageTokenDashboard<Chart: View>: View {
     let todayTokens: String
     let monthTokens: String
     @ViewBuilder let chart: () -> Chart
-    private func text(_ zh: String, _ en: String) -> String { language.usesCompactLatinLayout ? en : zh }
+    private func text(_ zh: String, _ en: String) -> String { language.localizedText(zh, en) }
     var body: some View {
         VStack(alignment: .leading, spacing: ASB.Space.m) {
             // Cost is the headline number; the token count sits under it.

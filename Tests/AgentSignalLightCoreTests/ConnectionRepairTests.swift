@@ -102,13 +102,17 @@ final class ConnectionRepairTests: XCTestCase {
     func testRepeatedRepairsKeepABoundedNumberOfBackups() throws {
         let f = try RepairFixture(); defer { f.clean() }
         try f.write(["original": true], to: f.claude)
+        let manual = f.claude.appendingPathExtension("bak-before-upgrade")
+        let legacy = f.claude.appendingPathExtension("bak-" + UUID().uuidString)
+        for url in [manual, legacy] { try Data("saved by user".utf8).write(to: url) }
         for _ in 0..<8 {
             _ = try f.installer.run(target: "claude", install: true)
             _ = try f.installer.run(target: "claude", install: true, remove: true)
         }
         let backups = try FileManager.default.contentsOfDirectory(atPath: f.claude.deletingLastPathComponent().path)
-            .filter { $0.hasPrefix(f.claude.lastPathComponent + ".bak-") }
+            .filter { $0.hasPrefix(f.claude.lastPathComponent + ".bak-agent-signal-bar-") }
         XCTAssertEqual(backups.count, NativeHookInstaller.retainedBackups)
+        for url in [manual, legacy] { XCTAssertEqual(try Data(contentsOf: url), Data("saved by user".utf8)) }
         XCTAssertEqual((try JSONSerialization.jsonObject(with: Data(contentsOf: f.claude)) as? [String: Any])?["original"] as? Bool, true)
     }
 

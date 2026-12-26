@@ -35,7 +35,7 @@ class AppController : public QObject {
     Q_PROPERTY(bool lightDebugActive READ lightDebugActive NOTIFY signalNameChanged)
     // Resolved interface language: zh-Hans, zh-Hant, en, ja, ko, es, fr, de or pt.
     Q_PROPERTY(QString language READ language NOTIFY languageChanged)
-    // The macOS translation table for that language ({English: text}); empty for zh-Hans and en.
+    // Shared and Windows-specific translations ({English: text}); empty for zh-Hans and en.
     Q_PROPERTY(QVariantMap translations READ translations NOTIFY languageChanged)
     Q_PROPERTY(bool dark READ dark NOTIFY themeChanged)
     Q_PROPERTY(QColor accent READ accent NOTIFY themeChanged)
@@ -115,7 +115,7 @@ public:
     QVariantMap claudeHook() const { return m_claudeHook.map; }
     QVariantMap codexHook() const { return m_codexHook.map; }
     QVariantMap diagnostics() const { return m_diagnostics; }
-    QVariantMap cli() const { return m_cli; }
+    QVariantMap cli() const;
     QString debugLogPath() const;
     QVariantMap usage() const { return m_usageMap; }
     QVariantMap quota() const { return m_quotaMap; }
@@ -175,6 +175,7 @@ public:
     Q_INVOKABLE void installCli();
     Q_INVOKABLE void uninstallCli();
     Q_INVOKABLE void refreshUsage();
+    Q_INVOKABLE void checkLocalUsage();
     Q_INVOKABLE void refreshQuota(const QString &provider);
     Q_INVOKABLE void saveCodexAccount();
     Q_INVOKABLE void switchCodexAccount(const QString &id);
@@ -250,7 +251,8 @@ private:
     QString codexHome() const;
     void configureLogging();
     // Re-reads whether the install folder is on PATH; `message`/`tone` report the last action.
-    void refreshCli(const QString &message = QString(), const QString &tone = QStringLiteral("neutral"));
+    struct CliMessage { QString zh, en, detail; };
+    void refreshCli(CliMessage message = {}, const QString &tone = QStringLiteral("neutral"));
     void setDiagnostics(const QVariantMap &state);
     void rebuildUsage();
     void rebuildQuota();

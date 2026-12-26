@@ -550,6 +550,10 @@ final class MenuBarStatusModel: ObservableObject {
     private var desktopAppTimer: Timer?
     private var automaticUpdateCheckTimer: Timer?
     private var watcher: StateFileWatcher?
+    private var codexHistoryWatcher: SessionHistoryWatcher?
+    private var codexHistoryChangeTask: Task<Void, Never>?
+    private var codexHistoryChangePending = false
+    private var nextCodexHistoryScan: ContinuousClock.Instant?
     private static let recentEventDeduplicationWindow: TimeInterval = 4
     private static let completedDisplayWindow: TimeInterval = 30
     private static let recentActivityFallbackWindow: TimeInterval = 5 * 60
@@ -566,11 +570,13 @@ final class MenuBarStatusModel: ObservableObject {
     private var lastAccountDiscoveryAt: Date?
     private var batchingUsageUpdates = false
     private var usageWritePending = false
+    private var latestTokenWritePending = false
     private var codexUsageRefreshGeneration = 0
     private var activeCodexUsageRefreshGeneration: Int?
     private var codexUsageRefreshPending = false
     private var codexUsageRefreshTask: Task<Void, Never>?
     private var codexProviderDetailsRefreshGeneration = 0
+    private var codexProviderDetailsRefreshTask: Task<Void, Never>?
     private var codexLiveObservationGeneration = 0
     private var codexDevicePollGeneration = 0
     private var codexAccountObservationStartedAt: Date?
@@ -578,6 +584,7 @@ final class MenuBarStatusModel: ObservableObject {
     private var latestLocalAgentQuotaObservationCursor: CodexTokenObservationCursor?
     private var tokenActivityScanGeneration = 0
     private var tokenActivityScanRetryPending = false
+    private var tokenHistoryChangedDuringScan = false
     private var tokenActivityScanRetryAttempt = 0
     private var isPlatformPresencePollInFlight = false
     private var isAutomaticUpdateCheckInFlight = false
@@ -1079,7 +1086,9 @@ final class MenuBarStatusModel: ObservableObject {
             self?.reloadFromWatcher()
         }
         watcher?.start()
+        configureCodexHistoryWatcher()
         startTimers()
+        refreshFloatingUsage()
         checkConnections()
     }
 
@@ -1120,6 +1129,7 @@ final class MenuBarStatusModel: ObservableObject {
     }
 
     func refreshCodexProviderDetails(force: Bool = false) {
+        guard !isMonitoringPaused else { return }
         let now = Date()
         if !force,
            let codexProviderDetailsCheckedAt,
@@ -1136,7 +1146,9 @@ final class MenuBarStatusModel: ObservableObject {
         let cliProbe = codexCLIStatusProbe
         let rpcProbe = codexRPCStatusProbe
         let serviceStatusFetcher = codexServiceStatusFetcher
-        Task(priority: .utility) { [weak self] in
+        codexProviderDetailsRefreshTask?.cancel()
+        codexProviderDetailsRefreshTask = Task(priority: .utility) { [weak self] in
+            guard !Task.isCancelled, self?.isMonitoringPaused == false else { return }
             async let cliStatus = Task.detached(priority: .utility) {
                 cliProbe.probeStatus()
             }.value
@@ -1149,7 +1161,7 @@ final class MenuBarStatusModel: ObservableObject {
             )
 
             await MainActor.run { [weak self] in
-                guard let self,
+                guard let self, !self.isMonitoringPaused, !Task.isCancelled,
                       self.codexProviderDetailsRefreshGeneration == refreshGeneration,
                       self.codexUsageAccountIdentity(for: self.codexCurrentAccount)
                         == expectedAccountIdentity,
@@ -1167,6 +1179,7 @@ final class MenuBarStatusModel: ObservableObject {
                     resolvedServiceStatus?.updatedAt ?? resolvedRPCStatus.checkedAt
                 )
                 self.isCodexProviderDetailsLoading = false
+                self.codexProviderDetailsRefreshTask = nil
             }
         }
     }
@@ -1181,7 +1194,7 @@ final class MenuBarStatusModel: ObservableObject {
             } else {
                 persistCodexUsageSnapshotForCurrentAccount()
             }
-            codexAccountMessage = text("已保存 \(account.displayName)。", "Saved \(account.displayName).")
+            codexAccountMessage = formattedText("已保存 %1。", "Saved %1.", account.displayName)
             isCodexAccountMessageError = false
             lastError = nil
         } catch {
@@ -1210,9 +1223,10 @@ final class MenuBarStatusModel: ObservableObject {
                 applyCodexAccountState(try codexAccountManager.loadState())
                 prepareCodexUsageAfterAccountChange()
                 refreshCodexProviderDetails(force: true)
-                codexAccountMessage = text(
-                    "已添加并切换到 \(switchedAccount.displayName)。",
-                    "Added and switched to \(switchedAccount.displayName)."
+                codexAccountMessage = formattedText(
+                    "已添加并切换到 %1。",
+                    "Added and switched to %1.",
+                    switchedAccount.displayName
                 )
                 isCodexAccountMessageError = false
                 lastError = nil
@@ -1243,9 +1257,10 @@ final class MenuBarStatusModel: ObservableObject {
             if performsAccountSwitchBackgroundRefreshes {
                 refreshCodexProviderDetails(force: true)
             }
-            codexAccountMessage = text(
-                "已切换到 \(switchedAccount.displayName)。",
-                "Switched to \(switchedAccount.displayName)."
+            codexAccountMessage = formattedText(
+                "已切换到 %1。",
+                "Switched to %1.",
+                switchedAccount.displayName
             )
             isCodexAccountMessageError = false
             lastError = nil
@@ -1342,15 +1357,18 @@ final class MenuBarStatusModel: ObservableObject {
         isMonitoringPaused = paused
         invalidateCodexLiveObservationContext()
         invalidateCodexDevicePollContext()
+        configureCodexHistoryWatcher()
 
         if paused {
             invalidateCodexUsageRefresh()
+            cancelCodexProviderDetailsRefresh()
             codexUsageRefreshPending = false
             invalidateTokenActivityScan()
             startMonitoringPauseLightSequence()
             pollDesktopAppPresence()
         } else {
             reload()
+            refreshFloatingUsage()
             pollCodexRateLimitsIfNeeded(force: true)
             refreshTokenActivityIfNeeded(force: true)
             pollDesktopAppPresence()
@@ -1537,6 +1555,7 @@ final class MenuBarStatusModel: ObservableObject {
     func setFloatingSignalEnabled(_ enabled: Bool) {
         isFloatingSignalEnabled = enabled
         userDefaults.set(enabled, forKey: "isFloatingSignalEnabled")
+        if enabled { refreshFloatingUsage() }
     }
 
     func setFloatingSignalScale(_ scale: FloatingSignalScale) {
@@ -1686,6 +1705,12 @@ final class MenuBarStatusModel: ObservableObject {
     /// A missing/failed first scan is unknown, not a measured zero. Existing
     /// history and unscanned live counters remain useful while a scan retries.
     func tokenActivityDisplayTotal(for window: FloatingSignalTokenBadgeWindow, now: Date = Date()) -> Int? {
+        // A startup tail may cover only a few of the available files. Do not
+        // show that subtotal as the full day/month while the first scan runs.
+        // A prior result remains visible on later scans and on retry.
+        if isTokenActivityLoading && !hasCompletedTokenActivityScan && tokenActivityDays.isEmpty {
+            return nil
+        }
         let total = tokenActivityTotal(for: window, now: now)
         if total == 0 && tokenActivityIsPartial { return nil }
         return total > 0 || hasCompletedTokenActivityScan || !tokenActivityDays.isEmpty ? total : nil
@@ -1698,8 +1723,11 @@ final class MenuBarStatusModel: ObservableObject {
         if isTokenActivityLoading {
             return text("正在扫描本机会话；已确认的数据会保留。", "Scanning local sessions; confirmed usage is retained.")
         }
-        if !isCodexDesktopMonitoringEnabled || isMonitoringPaused {
+        if isMonitoringPaused {
             return text("监控已暂停；这里保留上次已确认的用量。", "Monitoring is paused; showing the last confirmed usage.")
+        }
+        if !isCodexDesktopMonitoringEnabled {
+            return text("Codex 自动监控已关闭。这里保留上次确认的用量。", "Codex auto monitoring is off. Showing the last confirmed usage.")
         }
         if !hasCompletedTokenActivityScan && tokenActivityDays.isEmpty {
             return text("等待本机会话扫描；暂无结果不代表用量为零。", "Waiting for a local scan; unavailable usage does not mean zero.")
@@ -1711,9 +1739,10 @@ final class MenuBarStatusModel: ObservableObject {
     }
 
     private func tokenActivityPartialStatusText(excludedCount: Int) -> String {
-        text(
-            "\(excludedCount) 个会话存在记录冲突，暂未计入历史；其余可信用量已显示，实时计数仍保留。",
-            "\(excludedCount) sessions have conflicting records and are excluded from history; trusted usage and live counters are retained."
+        formattedText(
+            "%1 个会话的记录未写完或存在冲突。历史仅显示已确认的用量，实时计数仍保留。",
+            "%1 sessions have unfinished or conflicting records. History shows confirmed usage only. Live counters are retained.",
+            String(excludedCount)
         )
     }
 
@@ -1724,7 +1753,11 @@ final class MenuBarStatusModel: ObservableObject {
     }
 
     func tokenActivityCostIsPartial(for window: FloatingSignalTokenBadgeWindow, now: Date = Date()) -> Bool {
-        tokenActivityDays(for: window, now: now).contains { $0.costIsPartial }
+        // A live counter can reach the badge before the matching priced
+        // request reaches history. That older price is still only a subtotal.
+        tokenActivityIsPartial
+            || tokenActivityDays(for: window, now: now).contains { $0.costIsPartial }
+            || pendingLiveTokenUsageTotal(for: window, now: now) > 0
     }
 
     private func tokenActivityDays(for window: FloatingSignalTokenBadgeWindow, now: Date) -> [CodexTokenActivityDay] {
@@ -1835,6 +1868,7 @@ final class MenuBarStatusModel: ObservableObject {
             signalLightAgentSelectionMode.rawValue,
             forKey: "signalLightAgentSelectionMode"
         )
+        refreshFloatingUsage()
     }
 
     /// Provider selection is exclusive, persistent, and does not disable monitoring of other providers.
@@ -1845,7 +1879,6 @@ final class MenuBarStatusModel: ObservableObject {
             return
         }
         setSignalLightAgentScopes(provider.scopes)
-        refreshFloatingUsage()
     }
 
     func followSignalLightAutomatically() {
@@ -1853,6 +1886,7 @@ final class MenuBarStatusModel: ObservableObject {
         idleFallbackSignalLightScopeMemo = nil
         signalLightAgentSelectionMode = .following
         userDefaults.set(signalLightAgentSelectionMode.rawValue, forKey: "signalLightAgentSelectionMode")
+        refreshFloatingUsage()
     }
 
     var selectedSignalLightProvider: SignalLightProvider? {
@@ -1875,7 +1909,11 @@ final class MenuBarStatusModel: ObservableObject {
         guard !isMonitoringPaused, (startsBackgroundMonitoring || force) else { return }
         if isClaudeFloatingUsage {
             if isFloatingSignalEnabled || force { claudeSupport.refresh(force: force) }
-        } else if force { refreshTokenActivityIfNeeded(force: true) }
+        } else if force || (isFloatingSignalEnabled && isFloatingSignalTokenBadgeEnabled) {
+            // An empty or not-yet-created sessions directory has no desktop
+            // activity to start the first scan. Use the normal refresh limits.
+            refreshTokenActivityIfNeeded(force: force)
+        }
     }
 
     /// Opening the floating token panel is not a manual refresh: it keeps the normal
@@ -1953,8 +1991,8 @@ final class MenuBarStatusModel: ObservableObject {
             userDefaults.removeObject(forKey: Self.legacyManualOpenAICookieUserDefaultsKey)
         } catch {
             lastError = header.isEmpty
-                ? text("无法清除 OpenAI Cookie：\(error.localizedDescription)", "Could not clear OpenAI Cookie: \(error.localizedDescription)")
-                : text("无法保存 OpenAI Cookie：\(error.localizedDescription)", "Could not save OpenAI Cookie: \(error.localizedDescription)")
+                ? formattedText("无法清除 OpenAI Cookie：%1", "Could not clear OpenAI Cookie: %1", error.localizedDescription)
+                : formattedText("无法保存 OpenAI Cookie：%1", "Could not save OpenAI Cookie: %1", error.localizedDescription)
             return false
         }
         lastError = nil
@@ -2017,6 +2055,7 @@ final class MenuBarStatusModel: ObservableObject {
         lastCodexActivityAt = nil; codexConnectionHealth = nil
         codexDesktopActivityMonitor = CodexDesktopActivityMonitor(selectedPath: selected, replaysInitialHistory: true)
         codexTokenActivityScanner = CodexTokenActivityScanner(selectedPath: selected)
+        configureCodexHistoryWatcher()
         // Also replace the persisted ledger when a new scan is paused or unavailable.
         persistCodexUsageSnapshotForCurrentAccount()
         checkConnections()
@@ -2058,6 +2097,7 @@ final class MenuBarStatusModel: ObservableObject {
         userDefaults.set(enabled, forKey: "isCodexDesktopMonitoringEnabled")
         invalidateCodexLiveObservationContext()
         invalidateCodexDevicePollContext()
+        configureCodexHistoryWatcher()
         if enabled {
             codexDesktopActivityMonitor.reset()
             pollCodexDesktopActivity()
@@ -2116,6 +2156,9 @@ final class MenuBarStatusModel: ObservableObject {
     }
 
     func setDebugSettingsVisible(_ visible: Bool) {
+        if !visible, isLightDebugModeEnabled {
+            setLightDebugModeEnabled(false)
+        }
         isDebugSettingsVisible = visible
         userDefaults.set(visible, forKey: "isDebugSettingsVisible")
     }
@@ -2165,6 +2208,22 @@ final class MenuBarStatusModel: ObservableObject {
             ?? text("尚无日志。", "No log yet.")
     }
 
+    func rerunDebugProbe(provider: String) {
+        guard !isMonitoringPaused else { return }
+        switch provider.lowercased() {
+        case "codex":
+            refreshCodexAccounts()
+            refreshCodexProviderDetails(force: true)
+        case "claude":
+            // Claude's probe describes local activity, independently of Codex
+            // sign-in, network status and the usage-account refresh.
+            reloadFromWatcher()
+            if startsBackgroundMonitoring && isClaudeDesktopMonitoringEnabled { pollDesktopAppPresence() }
+        default:
+            break
+        }
+    }
+
     func debugProbeLog(provider: String) -> String {
         let now = Date().formatted(date: .numeric, time: .standard)
         switch provider.lowercased() {
@@ -2189,15 +2248,12 @@ final class MenuBarStatusModel: ObservableObject {
             tokenScanInFlight=\(isTokenActivityLoading)
             """
         case "claude":
-            let sessions = activitySnapshot.sessions.filter {
-                let haystack = [$0.sessionID, $0.agent ?? "", $0.lastEvent ?? ""].joined(separator: " ").lowercased()
-                return haystack.contains("claude")
-            }
+            let sessions = activitySnapshot.sessions.filter { SignalLightAgentScope.claudeCode.matches(session: $0) }
             return """
             [\(now)] Claude probe
             monitoringEnabled=\(isClaudeDesktopMonitoringEnabled)
             sessions=\(sessions.count)
-            latest=\(sessions.map { $0.updatedAt.formatted(date: .numeric, time: .standard) }.max() ?? "--")
+            latest=\(sessions.map(\.updatedAt).max()?.formatted(date: .numeric, time: .standard) ?? "--")
             source=desktop/activity monitor
             """
         default:
@@ -2243,6 +2299,7 @@ final class MenuBarStatusModel: ObservableObject {
         invalidateCodexLiveObservationContext()
         invalidateCodexDevicePollContext()
         invalidateTokenActivityScan()
+        configureCodexHistoryWatcher()
         clearLatestAgentQuotaCache()
         clearLatestAgentTokenUsageCache()
         clearTokenActivityCache()
@@ -2293,15 +2350,17 @@ final class MenuBarStatusModel: ObservableObject {
                 self.isCLIInstallRunning = false
                 switch result {
                 case .success:
-                    self.cliInstallMessage = self.text(
-                        "已安装：\(destinationPath)",
-                        "Installed: \(destinationPath)"
+                    self.cliInstallMessage = self.formattedText(
+                        "已安装：%1",
+                        "Installed: %1",
+                        destinationPath
                     )
                     self.lastError = nil
                 case .failure(let error):
-                    self.cliInstallMessage = self.text(
-                        "安装失败：\(error.localizedDescription)",
-                        "Install failed: \(error.localizedDescription)"
+                    self.cliInstallMessage = self.formattedText(
+                        "安装失败：%1",
+                        "Install failed: %1",
+                        error.localizedDescription
                     )
                 }
             }
@@ -2486,6 +2545,7 @@ final class MenuBarStatusModel: ObservableObject {
     }
 
     var displaySnapshot: SignalSnapshot {
+        if snapshot.stateReadFailed { return snapshot }
         let displaySessions = combinedDisplaySessions()
         let selectedScopes = signalLightAgentScopesForDisplay(from: displaySessions)
         let displayScopes = signalLightIdleFallbackScope(from: displaySessions, selectedScopes: selectedScopes)
@@ -2535,6 +2595,7 @@ final class MenuBarStatusModel: ObservableObject {
     }
 
     var activitySnapshot: SignalSnapshot {
+        if snapshot.stateReadFailed { return snapshot }
         let displaySessions = combinedDisplaySessions()
         let deduplicatedSessions = deduplicatedDisplaySessions(displaySessions)
         let visibleRecentEvents = snapshot.recentEvents
@@ -2703,16 +2764,18 @@ final class MenuBarStatusModel: ObservableObject {
 
                     if result.isUpdateAvailable {
                         self.updateReleasePageURL = result.releasePageURL
-                        self.updateCheckMessage = self.text(
-                            "发现新版本 \(result.latestVersion)（当前 \(result.currentVersion)）。",
-                            "Version \(result.latestVersion) is available. Current version: \(result.currentVersion)."
+                        self.updateCheckMessage = self.formattedText(
+                            "发现新版本 %1（当前 %2）。",
+                            "Version %1 is available. Current version: %2.",
+                            result.latestVersion, result.currentVersion
                         )
                         self.notifyUpdateAvailable(result)
                     } else if force {
                         self.updateReleasePageURL = nil
-                        self.updateCheckMessage = self.text(
-                            "自动检查完成：当前版本 \(result.currentVersion)，已是最新版本。",
-                            "Automatic check complete: current version \(result.currentVersion), you are up to date."
+                        self.updateCheckMessage = self.formattedText(
+                            "自动检查完成：当前版本 %1，已是最新版本。",
+                            "Automatic check complete: current version %1, you are up to date.",
+                            result.currentVersion
                         )
                     }
                 }
@@ -2725,9 +2788,10 @@ final class MenuBarStatusModel: ObservableObject {
 
                     if force {
                         self.updateReleasePageURL = GitHubReleaseUpdateChecker.fallbackReleasePageURL
-                        self.updateCheckMessage = self.text(
-                            "自动检查更新失败：\(errorMessage)",
-                            "Automatic update check failed: \(errorMessage)"
+                        self.updateCheckMessage = self.formattedText(
+                            "自动检查更新失败：%1",
+                            "Automatic update check failed: %1",
+                            errorMessage
                         )
                     }
                 }
@@ -2751,9 +2815,10 @@ final class MenuBarStatusModel: ObservableObject {
 
         let content = UNMutableNotificationContent()
         content.title = "Agent Signal Bar"
-        content.subtitle = text(
-            "发现新版本 \(result.latestVersion)",
-            "Version \(result.latestVersion) is available"
+        content.subtitle = formattedText(
+            "发现新版本 %1",
+            "Version %1 is available",
+            result.latestVersion
         )
         content.body = text(
             "打开关于页面或下载页面更新。",
@@ -2806,14 +2871,16 @@ final class MenuBarStatusModel: ObservableObject {
                     self.isUpdateCheckRunning = false
                     self.updateReleasePageURL = result.isUpdateAvailable ? result.releasePageURL : nil
                     if result.isUpdateAvailable {
-                        self.updateCheckMessage = self.text(
-                            "发现新版本 \(result.latestVersion)（当前 \(result.currentVersion)）。",
-                            "Version \(result.latestVersion) is available. Current version: \(result.currentVersion)."
+                        self.updateCheckMessage = self.formattedText(
+                            "发现新版本 %1（当前 %2）。",
+                            "Version %1 is available. Current version: %2.",
+                            result.latestVersion, result.currentVersion
                         )
                     } else {
-                        self.updateCheckMessage = self.text(
-                            "当前版本 \(result.currentVersion)。已是最新版本。",
-                            "Current version \(result.currentVersion). You are up to date."
+                        self.updateCheckMessage = self.formattedText(
+                            "当前版本 %1。已是最新版本。",
+                            "Current version %1. You are up to date.",
+                            result.currentVersion
                         )
                     }
                     self.lastError = nil
@@ -2823,9 +2890,10 @@ final class MenuBarStatusModel: ObservableObject {
                 await MainActor.run {
                     self.isUpdateCheckRunning = false
                     self.updateReleasePageURL = GitHubReleaseUpdateChecker.fallbackReleasePageURL
-                    self.updateCheckMessage = self.text(
-                        "检查更新失败：\(errorMessage)",
-                        "Update check failed: \(errorMessage)"
+                    self.updateCheckMessage = self.formattedText(
+                        "检查更新失败：%1",
+                        "Update check failed: %1",
+                        errorMessage
                     )
                     self.lastError = nil
                 }
@@ -2850,14 +2918,16 @@ final class MenuBarStatusModel: ObservableObject {
                     self.isUpdateCheckRunning = false
                     self.updateReleasePageURL = result.isUpdateAvailable ? result.releasePageURL : nil
                     if result.isUpdateAvailable {
-                        self.updateCheckMessage = self.text(
-                            "发现新版本 \(result.latestVersion)（当前 \(result.currentVersion)）。",
-                            "Version \(result.latestVersion) is available. Current version: \(result.currentVersion)."
+                        self.updateCheckMessage = self.formattedText(
+                            "发现新版本 %1（当前 %2）。",
+                            "Version %1 is available. Current version: %2.",
+                            result.latestVersion, result.currentVersion
                         )
                     } else {
-                        self.updateCheckMessage = self.text(
-                            "当前版本 \(result.currentVersion)。已是最新版本。",
-                            "Current version \(result.currentVersion). You are up to date."
+                        self.updateCheckMessage = self.formattedText(
+                            "当前版本 %1。已是最新版本。",
+                            "Current version %1. You are up to date.",
+                            result.currentVersion
                         )
                     }
                     self.lastError = nil
@@ -2868,9 +2938,10 @@ final class MenuBarStatusModel: ObservableObject {
                 await MainActor.run {
                     self.isUpdateCheckRunning = false
                     self.updateReleasePageURL = GitHubReleaseUpdateChecker.fallbackReleasePageURL
-                    self.updateCheckMessage = self.text(
-                        "检查更新失败：\(errorMessage)",
-                        "Update check failed: \(errorMessage)"
+                    self.updateCheckMessage = self.formattedText(
+                        "检查更新失败：%1",
+                        "Update check failed: %1",
+                        errorMessage
                     )
                     self.lastError = nil
                     self.showUpdateCheckFailureDialog(message: errorMessage)
@@ -2886,13 +2957,15 @@ final class MenuBarStatusModel: ObservableObject {
             ? text("发现新版本", "Update Available")
             : text("Agent Signal Bar 已是最新版本", "Agent Signal Bar Is Up to Date")
         alert.informativeText = result.isUpdateAvailable
-            ? text(
-                "版本 \(result.latestVersion) 可用。当前版本：\(result.currentVersion)。",
-                "Version \(result.latestVersion) is available. Current version: \(result.currentVersion)."
+            ? formattedText(
+                "版本 %1 可用。当前版本：%2。",
+                "Version %1 is available. Current version: %2.",
+                result.latestVersion, result.currentVersion
             )
-            : text(
-                "当前版本 \(result.currentVersion) 已经是最新版本。",
-                "Current version \(result.currentVersion) is already the latest version."
+            : formattedText(
+                "当前版本 %1 已经是最新版本。",
+                "Current version %1 is already the latest version.",
+                result.currentVersion
             )
 
         if result.isUpdateAvailable {
@@ -3107,6 +3180,7 @@ final class MenuBarStatusModel: ObservableObject {
 
                     if latestSnapshot != self.snapshot {
                         self.snapshot = latestSnapshot
+                        self.refreshFloatingUsage()
                         if mayApplyCodexObservations {
                             self.updateLatestAgentQuota(from: latestSnapshot)
                         }
@@ -3435,6 +3509,12 @@ final class MenuBarStatusModel: ObservableObject {
                     self.batchingUsageUpdates = true
                     defer {
                         self.batchingUsageUpdates = false
+                        if self.latestTokenWritePending {
+                            self.latestTokenWritePending = false
+                            if let latest = self.latestAgentTokenUsage {
+                                Self.cacheLatestAgentTokenUsage(latest, userDefaults: self.userDefaults)
+                            }
+                        }
                         if self.usageWritePending {
                             self.usageWritePending = false
                             self.persistCodexUsageSnapshotForCurrentAccount()
@@ -3475,9 +3555,10 @@ final class MenuBarStatusModel: ObservableObject {
                             )
                         }
                         if accountContextMatches {
-                            for quotaUpdate in accountQuotaUpdates.sorted(by: {
-                                $0.quota.updatedAt < $1.quota.updatedAt
-                            }) {
+                            // State stores only each session's most recent quota.
+                            // Replaying every counter here locks, decodes and
+                            // rewrites the same state file on the main thread.
+                            for quotaUpdate in Self.latestStateQuotaUpdates(accountQuotaUpdates) {
                                 latestSnapshot = try store.applySessionQuota(
                                     quotaUpdate.quota,
                                     sessionID: quotaUpdate.sessionID,
@@ -3514,8 +3595,24 @@ final class MenuBarStatusModel: ObservableObject {
                             observationCursor: $0.tokenObservationCursor
                         )
                     }
+                    let replay = self.desktopReplayBoundaries(
+                        for: applicableTokenUpdates, rewritten: pollResult.rewrittenTokenSources)
                     for quotaUpdate in applicableTokenUpdates {
                         guard let tokenUsage = quotaUpdate.tokenActivityUsage ?? quotaUpdate.quota.tokenUsage else {
+                            continue
+                        }
+                        if let cursor = quotaUpdate.tokenObservationCursor,
+                           replay.rewritten.contains(cursor.sourceID)
+                            || cursor.endOffset < replay.scannedPrefix[cursor.sourceID, default: 0] {
+                            // Keep quota updates, but do not add a replayed prefix to
+                            // the previous complete total while the rescan is pending.
+                            if let shadow = quotaUpdate.quota.tokenUsage {
+                                self.rememberExactLiveTokenObservation(
+                                    key: Self.liveTokenSessionKey(quotaUpdate.sessionID),
+                                    usage: shadow,
+                                    updatedAt: quotaUpdate.quota.updatedAt
+                                )
+                            }
                             continue
                         }
                         self.updateLatestAgentTokenUsage(
@@ -3531,11 +3628,18 @@ final class MenuBarStatusModel: ObservableObject {
                             )
                         )
                     }
-                    if !applicableTokenUpdates.isEmpty {
+                    if !replay.rewritten.isEmpty {
+                        if self.isTokenActivityScanInFlight {
+                            self.tokenHistoryChangedDuringScan = true
+                        } else {
+                            self.refreshTokenActivityIfNeeded(force: true)
+                        }
+                    } else if !applicableTokenUpdates.isEmpty {
                         self.refreshTokenActivityIfNeeded()
                     }
                     if let latestSnapshot {
                         self.snapshot = latestSnapshot
+                        self.refreshFloatingUsage()
                         if accountContextMatches {
                             self.updateLatestAgentQuota(
                                 from: latestSnapshot,
@@ -3552,6 +3656,103 @@ final class MenuBarStatusModel: ObservableObject {
         }
     }
 
+    static func latestStateQuotaUpdates(_ updates: [CodexDesktopQuotaUpdate]) -> [CodexDesktopQuotaUpdate] {
+        guard updates.count > 1 else { return updates }
+        var latest: [String: Int] = [:]
+        for (index, update) in updates.enumerated() {
+            if let old = latest[update.sessionID], updates[old].quota.updatedAt > update.quota.updatedAt { continue }
+            latest[update.sessionID] = index
+        }
+        // Preserve the previous stable chronological ordering, including ties.
+        return latest.values.sorted { lhs, rhs in
+            let a = updates[lhs].quota.updatedAt, b = updates[rhs].quota.updatedAt
+            return a == b ? lhs < rhs : a < b
+        }.map { updates[$0] }
+    }
+
+    private func desktopReplayBoundaries(
+        for updates: [CodexDesktopQuotaUpdate], rewritten: Set<String>
+    ) -> (rewritten: Set<String>, scannedPrefix: [String: UInt64]) {
+        // A full scan can get ahead of the first desktop poll for a file.
+        // That poll has no previous cursor of its own to detect a rewrite.
+        guard !updates.isEmpty, !liveTokenScanWatermarks.isEmpty else { return (rewritten, [:]) }
+        let batches = Dictionary(grouping: updates.compactMap(\.tokenObservationCursor), by: \.sourceID)
+        var changed = rewritten
+        var prefix: [String: UInt64] = [:]
+        for mark in liveTokenScanWatermarks {
+            guard mark.endOffset != .max, mark.totalTokens != nil,
+                  let batch = batches[mark.sourceID], let first = batch.first,
+                  !changed.contains(mark.sourceID) else { continue }
+            guard first.sourceGeneration == mark.sourceGeneration else {
+                changed.insert(mark.sourceID)
+                continue
+            }
+            guard first.endOffset <= mark.endOffset else { continue }
+            let relation = sourceSnapshotRelation(watermark: mark, cursor: first)
+            switch relation {
+            case .lhsOlder, .incomparable, .same:
+                // Keep the exact matching line as the numeric baseline. Only
+                // the following lines can contribute new usage from this file.
+                if batch.contains(where: {
+                    $0.endOffset == mark.endOffset && $0.lineFingerprint == mark.lineFingerprint
+                }) {
+                    prefix[mark.sourceID] = mark.endOffset
+                } else if relation != .same {
+                    changed.insert(mark.sourceID)
+                }
+            case .lhsNewer, .legacy:
+                continue
+            }
+        }
+        return (changed, prefix)
+    }
+
+    private func configureCodexHistoryWatcher() {
+        codexHistoryWatcher = nil
+        codexHistoryChangeTask?.cancel()
+        codexHistoryChangeTask = nil
+        codexHistoryChangePending = false
+        nextCodexHistoryScan = nil
+        guard startsBackgroundMonitoring, isCodexDesktopMonitoringEnabled, !isMonitoringPaused else { return }
+        let generation = codexDevicePollGeneration
+        codexHistoryWatcher = SessionHistoryWatcher(roots: codexTokenActivityScanner.historyWatchDirectories) { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.codexDevicePollGeneration == generation else { return }
+                self.codexHistoryFilesChanged()
+            }
+        }
+    }
+
+    // A deleted log has no new token line to poll. Also refresh the priced
+    // history when a file outside the desktop monitor's recent set changes.
+    func codexHistoryFilesChanged() {
+        guard isCodexDesktopMonitoringEnabled, !isMonitoringPaused else { return }
+        codexHistoryChangePending = true
+        scheduleCodexHistoryRefresh()
+    }
+
+    // The desktop poll also sets retryPending for a *new* live counter,
+    // even after a successful scan. Only a deferred scan needs backoff.
+    private var tokenScanWaitingAfterFailure: Bool {
+        tokenActivityScanRetryPending && tokenActivityScanRetryAttempt > 0
+    }
+
+    private func scheduleCodexHistoryRefresh() {
+        guard codexHistoryChangePending, codexHistoryChangeTask == nil,
+              !isTokenActivityScanInFlight, !tokenScanWaitingAfterFailure,
+              isCodexDesktopMonitoringEnabled, !isMonitoringPaused else { return }
+        let deadline = max(nextCodexHistoryScan ?? .now, .now.advanced(by: .milliseconds(150)))
+        codexHistoryChangeTask = Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard let self, !Task.isCancelled else { return }
+            self.codexHistoryChangeTask = nil
+            // Local scan only. Never turn a keystroke or file write into an
+            // account refresh, and don't reset an existing failure backoff.
+            guard self.codexHistoryChangePending, !self.tokenScanWaitingAfterFailure else { return }
+            self.refreshTokenActivityIfNeeded(force: true)
+        }
+    }
+
     func refreshTokenActivityIfNeeded(force: Bool = false) {
         guard isCodexDesktopMonitoringEnabled,
               !isMonitoringPaused
@@ -3561,11 +3762,15 @@ final class MenuBarStatusModel: ObservableObject {
 
         let now = nowProvider()
         let wasRetryPending = tokenActivityScanRetryPending
-        if !force, let lastTokenActivityScanAt {
+        // Even if no file changed, a new local day drops the oldest
+        // day's sessions from the rolling window. Update the details too.
+        if !force, let lastTokenActivityScanAt,
+           Calendar.current.isDate(lastTokenActivityScanAt, inSameDayAs: now) {
             let refreshInterval = wasRetryPending
                 ? tokenActivityPendingRetryInterval
                 : (completedTokenActivityRevision == liveTokenUsageRevision && tokenActivityCompletedAt != nil ? Self.tokenActivityIdleRefreshInterval : Self.tokenActivityRefreshInterval)
-            if now.timeIntervalSince(lastTokenActivityScanAt) < refreshInterval {
+            let elapsed = now.timeIntervalSince(lastTokenActivityScanAt)
+            if elapsed >= 0, elapsed < refreshInterval {
                 return
             }
         }
@@ -3594,6 +3799,11 @@ final class MenuBarStatusModel: ObservableObject {
         now: Date,
         allowsImmediateRetry: Bool
     ) {
+        // Manual or timer scans also cover any changes already queued.
+        let fileChangeStart: ContinuousClock.Instant? = codexHistoryChangePending ? .now : nil
+        codexHistoryChangeTask?.cancel()
+        codexHistoryChangeTask = nil
+        codexHistoryChangePending = false
         isTokenActivityScanInFlight = true
         isTokenActivityLoading = true
         tokenActivityScanProgress = .init(phase: .discovering)
@@ -3603,9 +3813,10 @@ final class MenuBarStatusModel: ObservableObject {
         let scanGeneration = tokenActivityScanGeneration
         let scanner = codexDeviceTokenActivityScanner()
         let liveTokenUsageRevisionAtStart = liveTokenUsageRevision
+        let needsBootstrap = tokenActivityDays.isEmpty && !hasCompletedTokenActivityScan
 
         tokenActivityQueue.async { [weak self] in
-            let cachedDays = scanner.cachedDailyActivity(now: now, days: 30)
+            let cachedDays = needsBootstrap ? scanner.cachedDailyActivity(now: now, days: 30) : nil
             if let cachedDays {
                 DispatchQueue.main.async { [weak self] in
                     Task { @MainActor in
@@ -3655,6 +3866,18 @@ final class MenuBarStatusModel: ObservableObject {
                         self.tokenActivityScanObserver?(.discardedStaleContext)
                         return
                     }
+                    defer {
+                        if let fileChangeStart {
+                            let lowPower = self.isLowPowerModeEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled
+                            let delay = SessionHistoryWatcher.refreshDelay(
+                                proposed: fileChangeStart.duration(to: .now) * 3, lowPower: lowPower,
+                                changesDuringScan: self.codexHistoryChangePending, readFailed: !scanResult.isComplete)
+                            self.nextCodexHistoryScan = .now.advanced(by: delay)
+                        }
+                        // If more files changed during this scan, fold them
+                        // into one follow-up instead of starving the UI.
+                        self.scheduleCodexHistoryRefresh()
+                    }
                     guard self.isCodexDesktopMonitoringEnabled,
                           !self.isMonitoringPaused
                     else {
@@ -3666,6 +3889,12 @@ final class MenuBarStatusModel: ObservableObject {
                         return
                     }
 
+                    if self.tokenHistoryChangedDuringScan {
+                        self.tokenHistoryChangedDuringScan = false
+                        self.isTokenActivityScanInFlight = false
+                        self.startTokenActivityScan(now: self.nowProvider(), allowsImmediateRetry: allowsImmediateRetry)
+                        return
+                    }
                     guard scanResult.isComplete else {
                         self.tokenActivityIssue = scanResult.isSourceChanging ? self.text(
                             "正在同步最新用量；已确认用量和实时计数已保留，将自动重试。",
@@ -3730,10 +3959,11 @@ final class MenuBarStatusModel: ObservableObject {
                         completedFiles: self.tokenActivityScanProgress?.totalFiles ?? 0,
                         totalFiles: self.tokenActivityScanProgress?.totalFiles ?? 0)
                     self.tokenActivityIsPartial = scanResult.warningDescription != nil
+                    let incompleteCount = scanResult.incompleteSessionIDs.union(scanResult.excludedSessionIDs).count
                     self.tokenActivityExcludedSessionCount = self.tokenActivityIsPartial
-                        ? scanResult.excludedSessionIDs.count : nil
+                        ? incompleteCount : nil
                     self.tokenActivityIssue = scanResult.warningDescription.map { _ in
-                        self.tokenActivityPartialStatusText(excludedCount: scanResult.excludedSessionIDs.count)
+                        self.tokenActivityPartialStatusText(excludedCount: incompleteCount)
                     }
                     self.isTokenActivityScanInFlight = false
                     self.isTokenActivityLoading = false
@@ -4376,9 +4606,10 @@ final class MenuBarStatusModel: ObservableObject {
                 "The Codex account changed during refresh. Usage will be fetched again for the current account."
             )
         case let .serverError(statusCode):
-            return text(
-                "Codex 用量请求失败（HTTP \(statusCode)）。",
-                "Codex usage request failed with HTTP status \(statusCode)."
+            return formattedText(
+                "Codex 用量请求失败（HTTP %1）。",
+                "Codex usage request failed with HTTP status %1.",
+                String(statusCode)
             )
         case .noRateLimits:
             return text(
@@ -4608,9 +4839,10 @@ final class MenuBarStatusModel: ObservableObject {
                 )
                 self.snapshot = snapshot
             } catch {
-                self.lastError = self.text(
-                    "用量已获取，但无法更新本地状态：\(error.localizedDescription)",
-                    "Usage was fetched, but local state could not be updated: \(error.localizedDescription)"
+                self.lastError = self.formattedText(
+                    "用量已获取，但无法更新本地状态：%1",
+                    "Usage was fetched, but local state could not be updated: %1",
+                    error.localizedDescription
                 )
             } }
 
@@ -4767,9 +4999,28 @@ final class MenuBarStatusModel: ObservableObject {
         }
     }
 
+    // Keep the full event list for history, but don't resurrect a closed session as live activity.
+    // The store returns newest writes first, even for events saved within the same second.
+    static func liveHistory(_ events: [RecentSignalEvent]) -> [RecentSignalEvent] {
+        var closed = Set<String>()
+        var live: [RecentSignalEvent] = []
+        for event in events {
+            if isSignalTestEvent(event.event) { continue }
+            if isManualIdleControlEvent(event) || event.signal.displayState == .paused { break }
+            if closed.contains(event.sessionID) { continue }
+            switch event.signal {
+            case .sessionEnd, .turnEnd, .sessionStart, .idle:
+                closed.insert(event.sessionID)
+            default:
+                live.append(event)
+            }
+        }
+        return live
+    }
+
     private func combinedDisplaySessions() -> [SessionStatus] {
         let now = Date()
-        let visibleRecentEvents = snapshot.recentEvents.filter { !Self.isSignalTestEvent($0.event) }
+        let visibleRecentEvents = Self.liveHistory(snapshot.recentEvents)
         let completionCutoffsBySourceKey = Self.latestCompletionCutoffsBySourceKey(visibleRecentEvents)
         let resolvingCutoffsBySourceKey = Self.latestResolvingCutoffsBySourceKey(visibleRecentEvents)
         let completionsBySessionID = Self.latestCompletionsBySessionID(visibleRecentEvents)
@@ -4911,7 +5162,9 @@ final class MenuBarStatusModel: ObservableObject {
                 continue
             }
 
-            guard Self.shouldUseRecentEventAsFallbackSession(event, now: now) else { continue }
+            guard Self.shouldUseRecentEventAsFallbackSession(
+                event, now: now, sessionTTL: store.sessionTTLSeconds, completedTTL: store.completedTTLSeconds
+            ) else { continue }
 
             handledSourceKeys.insert(sourceKey)
             fallbackSessions.append(
@@ -5033,19 +5286,25 @@ final class MenuBarStatusModel: ObservableObject {
         }
     }
 
-    static func shouldUseRecentEventAsFallbackSession(_ event: RecentSignalEvent, now: Date) -> Bool {
+    static func shouldUseRecentEventAsFallbackSession(
+        _ event: RecentSignalEvent, now: Date,
+        sessionTTL: TimeInterval = SignalStateStore.defaultSessionTTL(),
+        completedTTL: TimeInterval = SignalStateStore.defaultCompletedTTL()
+    ) -> Bool {
         if isManualIdleControlEvent(event) {
             return false
         }
 
         let age = now.timeIntervalSince(event.updatedAt)
+        guard age >= -60 else { return false }
         switch event.signal.displayState {
         case .active:
-            return age <= recentActivityFallbackWindow(for: event)
+            let ttl = event.signal == .subagentStop || event.signal == .toolDone ? completedTTL : sessionTTL
+            return age <= min(ttl, recentActivityFallbackWindow(for: event))
         case .completed:
-            return age <= completedDisplayWindow
+            return age <= min(completedTTL, completedDisplayWindow)
         case .needsReview, .permission, .blocked, .stale:
-            return true
+            return age <= sessionTTL
         case .ready, .paused:
             return false
         }
@@ -5366,9 +5625,10 @@ final class MenuBarStatusModel: ObservableObject {
         guard signalLightAgentSelectionMode == .manual else { return nil }
         if let borrowed = signalLightIdleFallbackScope {
             let name = displayName(for: borrowed)
-            return text(
-                "已选 Agent 空闲，灯效暂时显示 \(name) 的状态；已选 Agent 开始工作后自动切回。",
-                "The selected agent is idle, so the light shows \(name) until the selected agent starts working."
+            return formattedText(
+                "已选 Agent 空闲，灯效暂时显示 %1。用量仍跟随已选平台，恢复工作后灯效会自动切回。",
+                "The light shows %1 while your selection is idle. Usage stays with the selected provider.",
+                name
             )
         }
         let selectedVisibleScopes = signalLightAgentScopes.intersection(Set(SignalLightAgentScope.visibleCases))
@@ -5813,9 +6073,10 @@ final class MenuBarStatusModel: ObservableObject {
         do {
             snapshot = try store.clearSessionQuota(sessionID: Self.remoteCodexQuotaSessionID)
         } catch {
-            lastError = text(
-                "无法清除本地保存的旧额度：\(error.localizedDescription)",
-                "Could not clear the previously saved quota: \(error.localizedDescription)"
+            lastError = formattedText(
+                "无法清除本地保存的旧额度：%1",
+                "Could not clear the previously saved quota: %1",
+                error.localizedDescription
             )
         }
     }
@@ -5852,6 +6113,7 @@ final class MenuBarStatusModel: ObservableObject {
 
     private func invalidateTokenActivityScan() {
         tokenActivityScanGeneration &+= 1
+        tokenHistoryChangedDuringScan = false
         tokenActivityScanProgress = nil
         tokenActivityCompletedAt = nil
         completedTokenActivityRevision = nil
@@ -5885,7 +6147,8 @@ final class MenuBarStatusModel: ObservableObject {
 
     private func quotaDebugLine(_ quota: AgentQuotaStatus) -> String {
         let reset = quota.resetsAt?.formatted(date: .numeric, time: .shortened) ?? "--"
-        return "quota id=\(quota.limitID ?? "--") name=\(quota.limitName ?? "--") source=\(quota.source?.rawValue ?? "--") window=\(quota.windowMinutes.map(String.init) ?? "--")m remaining=\(Int(quota.remainingPercent.rounded()))% resets=\(reset)"
+        let remaining = safeQuotaPercentText(quota.remainingPercent) ?? "--"
+        return "quota id=\(quota.limitID ?? "--") name=\(quota.limitName ?? "--") source=\(quota.source?.rawValue ?? "--") window=\(quota.windowMinutes.map(String.init) ?? "--")m remaining=\(remaining) resets=\(reset)"
     }
 
     private func prepareCodexUsageAfterAccountChange() {
@@ -5899,9 +6162,15 @@ final class MenuBarStatusModel: ObservableObject {
         hydrateCodexUsageSnapshotForCurrentAccount()
     }
 
-    private func invalidateCodexProviderDetailsRefresh() {
+    private func cancelCodexProviderDetailsRefresh() {
         codexProviderDetailsRefreshGeneration &+= 1
+        codexProviderDetailsRefreshTask?.cancel()
+        codexProviderDetailsRefreshTask = nil
         isCodexProviderDetailsLoading = false
+    }
+
+    private func invalidateCodexProviderDetailsRefresh() {
+        cancelCodexProviderDetailsRefresh()
         codexProviderAccountEmail = nil
         codexProviderPlanName = nil
         codexProviderDetailsCheckedAt = nil
@@ -6139,8 +6408,8 @@ final class MenuBarStatusModel: ObservableObject {
         // Only a fully identified content epoch survives the parser correction.
         // An older cursor lacking stat/ctime can refer to a same-inode rewrite;
         // preserving it would reject a valid replacement line at the same offset.
-        (cacheVersion == 24 || cacheVersion == 25 || cacheVersion == 26)
-            && CodexTokenActivityScanner.currentCacheVersion == 27
+        (24...28).contains(cacheVersion ?? 0)
+            && CodexTokenActivityScanner.currentCacheVersion == 29
             && cursor?.sourceStatFingerprint != nil
             && cursor?.sourceChangeTimeNanoseconds != nil
     }
@@ -6772,7 +7041,11 @@ final class MenuBarStatusModel: ObservableObject {
             latestAgentTokenUsage = usage
             latestAgentTokenUsageSessionID = sessionID
             latestAgentTokenUsageUpdatedAt = updatedAt
-            Self.cacheLatestAgentTokenUsage(usage, userDefaults: userDefaults)
+            if batchingUsageUpdates {
+                latestTokenWritePending = true
+            } else {
+                Self.cacheLatestAgentTokenUsage(usage, userDefaults: userDefaults)
+            }
         }
         persistCodexUsageSnapshotForCurrentAccount()
     }
@@ -7037,30 +7310,28 @@ final class MenuBarStatusModel: ObservableObject {
         return URL(fileURLWithPath: "/usr/local/bin", isDirectory: true)
     }
 
-    nonisolated private static func installCLI(sourcePath: String, destinationPath: String) throws {
+    nonisolated static func installCLI(sourcePath: String, destinationPath: String) throws {
         let destinationDirectory = URL(fileURLWithPath: destinationPath).deletingLastPathComponent()
         let fileManager = FileManager.default
 
-        if fileManager.isWritableFile(atPath: destinationDirectory.path) {
-            try fileManager.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
-            if fileManager.fileExists(atPath: destinationPath) {
-                try fileManager.removeItem(atPath: destinationPath)
-            }
-            try fileManager.copyItem(atPath: sourcePath, toPath: destinationPath)
-            try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destinationPath)
-            return
+        var isDirectory: ObjCBool = false
+        if fileManager.fileExists(atPath: destinationPath, isDirectory: &isDirectory), isDirectory.boolValue {
+            throw CLIInstallError(message: "The CLI destination is a directory.")
         }
-
-        let command = """
-        mkdir -p \(Self.shellQuoted(destinationDirectory.path)) && \
-        rm -f \(Self.shellQuoted(destinationPath)) && \
-        cp \(Self.shellQuoted(sourcePath)) \(Self.shellQuoted(destinationPath)) && \
-        chmod 755 \(Self.shellQuoted(destinationPath))
-        """
-        let script = "do shell script \(Self.appleScriptQuoted(command)) with administrator privileges"
+        // BSD install -S stages the executable beside its destination before replacing it.
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script]
+        if fileManager.isWritableFile(atPath: destinationDirectory.path) {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/install")
+            process.arguments = ["-S", "-m", "755", sourcePath, destinationPath]
+        } else {
+            let command = """
+            /bin/mkdir -p \(Self.shellQuoted(destinationDirectory.path)) && \
+            test ! -d \(Self.shellQuoted(destinationPath)) && \
+            /usr/bin/install -S -m 755 \(Self.shellQuoted(sourcePath)) \(Self.shellQuoted(destinationPath))
+            """
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            process.arguments = ["-e", "do shell script \(Self.appleScriptQuoted(command)) with administrator privileges"]
+        }
 
         let errorPipe = Pipe()
         process.standardError = errorPipe
@@ -7115,7 +7386,7 @@ final class MenuBarStatusModel: ObservableObject {
         ]
 
         guard let appURL = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
-            lastError = text("没有找到 \(displayName).app。", "\(displayName).app was not found.")
+            lastError = formattedText("没有找到 %1.app。", "%1.app was not found.", displayName)
             return
         }
 

@@ -1,20 +1,32 @@
 import Foundation
 
 extension CostUsageScanner {
-    static func extractCodexTurnContextModel(from bytes: Data) -> String? {
+    static func extractCodexTurnContext(from bytes: Data)
+        -> (model: String?, turnID: String?, tier: CodexServiceTier?)?
+    {
         guard let text = truncatedUTF8String(from: bytes) else { return nil }
         let object = text[...]
         guard Self.extractJSONStringField("type", from: object, atDepth: 1) == "turn_context",
-              let payloadText = Self.extractJSONObjectField("payload", from: object, atDepth: 1)
+              let payload = Self.extractJSONObjectField("payload", from: object, atDepth: 1)
         else { return nil }
 
-        let payloadModel = Self.extractJSONStringField("model", from: payloadText, atDepth: 1)
-            ?? Self.extractJSONStringField("model_name", from: payloadText, atDepth: 1)
-        if let payloadModel { return payloadModel }
-
-        guard let infoText = Self.extractJSONObjectField("info", from: payloadText, atDepth: 1) else { return nil }
-        return Self.extractJSONStringField("model", from: infoText, atDepth: 1)
-            ?? Self.extractJSONStringField("model_name", from: infoText, atDepth: 1)
+        var model = Self.extractJSONStringField("model", from: payload, atDepth: 1)
+            ?? Self.extractJSONStringField("model_name", from: payload, atDepth: 1)
+        let info = Self.extractJSONObjectField("info", from: payload, atDepth: 1)
+        if model == nil, let info {
+            model = Self.extractJSONStringField("model", from: info, atDepth: 1)
+                ?? Self.extractJSONStringField("model_name", from: info, atDepth: 1)
+        }
+        let turnID = Self.extractJSONStringField("turn_id", from: payload, atDepth: 1)
+            ?? Self.extractJSONStringField("turnId", from: payload, atDepth: 1)
+        func tier(in object: Substring) -> CodexServiceTier? {
+            Self.extractJSONField("service_tier", from: object, atDepth: 1) { text, index in
+                guard index < text.endIndex else { return nil }
+                if text[index] != "\"" { return .standard }
+                return CodexServiceTier.reported(Self.parseJSONString(in: text, index: &index))
+            }
+        }
+        return (model, turnID, tier(in: payload) ?? info.flatMap { tier(in: $0) })
     }
 
     static func truncatedUTF8String(from bytes: Data) -> String? {
@@ -76,6 +88,9 @@ extension CostUsageScanner {
                 text.formIndex(after: &index)
             } else if character == "}" {
                 depth -= 1
+                // Object prefixes are suffix slices. Stop at this object's end,
+                // before sibling prompt/tool objects with equally named fields.
+                if depth == 0 { return nil }
                 text.formIndex(after: &index)
             } else if character == "\"" {
                 var valueIndex = index
@@ -124,20 +139,15 @@ extension CostUsageScanner {
     }
 
     static func parseJSONInt(in text: Substring, index: inout String.Index) -> Int? {
-        var sign = 1
-        if index < text.endIndex, text[index] == "-" {
-            sign = -1
+        let start = index
+        while index < text.endIndex, !text[index].isWhitespace, !",}]".contains(text[index]) {
             text.formIndex(after: &index)
         }
-
-        var value = 0
-        var sawDigit = false
-        while index < text.endIndex, let digit = text[index].wholeNumberValue {
-            sawDigit = true
-            value = (value * 10) + digit
-            text.formIndex(after: &index)
+        let bytes = Array(text[start..<index].utf8)
+        return bytes.withUnsafeBufferPointer { buffer in
+            var offset = 0
+            return Self.parseJSONByteInt(in: buffer, index: &offset, limit: buffer.count)
         }
-        return sawDigit ? value * sign : nil
     }
 
     static func skipJSONWhitespace(in text: Substring, index: inout String.Index) {

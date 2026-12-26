@@ -54,7 +54,7 @@ SettingsPage {
             PrefSwitch { key: "statusBarEnabled" }
         }
         AsbRow {
-            title: Theme.t("显示悬浮信号灯", "Show floating signal")
+            title: Theme.t("显示悬浮信号灯", "Show Floating Signal")
             subtitle: Theme.t("在桌面上显示可拖动、可缩放的悬浮信号灯", "A draggable, resizable signal light on the desktop")
             PrefSwitch { key: "floatingEnabled" }
         }
@@ -68,6 +68,7 @@ SettingsPage {
             title: Theme.t("托盘展示方式", "Tray presentation")
             Dropdown {
                 key: "menuMode"
+                pickerWidth: 174
                 options: [
                     { value: "detailed", label: Theme.t("卡片面板", "Card Panel") },
                     { value: "simple", label: Theme.t("系统菜单", "System Menu") }
@@ -140,7 +141,7 @@ SettingsPage {
         AsbText { text: Theme.t("灯效自定义", "Effect Customization"); caption: true; strong: true; secondary: true }
         AsbRow { title: Theme.t("思考灯效", "Thinking"); Dropdown { key: "thinkingEffect"; options: activeEffects; pickerWidth: 150 } }
         AsbRow { title: Theme.t("工作灯效", "Working"); Dropdown { key: "workingEffect"; options: activeEffects; pickerWidth: 150 } }
-        AsbRow { title: Theme.t("需确认灯效", "Needs review"); Dropdown { key: "needsReviewEffect"; options: alertEffects("黄灯", "Yellow"); pickerWidth: 150 } }
+        AsbRow { title: Theme.t("需确认灯效", "Needs Review"); Dropdown { key: "needsReviewEffect"; options: alertEffects("黄灯", "Yellow"); pickerWidth: 150 } }
         AsbRow { title: Theme.t("授权灯效", "Permission"); Dropdown { key: "permissionEffect"; options: alertEffects("红灯", "Red"); pickerWidth: 150 } }
         AsbRow { title: Theme.t("阻塞灯效", "Blocked"); Dropdown { key: "blockedEffect"; options: alertEffects("红灯", "Red"); pickerWidth: 150 } }
         AsbRow { title: Theme.t("完成灯效", "Done"); Dropdown { key: "doneEffect"; options: completedEffects; pickerWidth: 150 } }
@@ -163,7 +164,7 @@ SettingsPage {
             title: Theme.t("完成提示音", "Completion sound")
             RowLayout {
                 spacing: 6
-                Dropdown { key: "completionSound"; options: completionSounds }
+                Dropdown { key: "completionSound"; options: completionSounds; pickerWidth: 166 }
                 AsbButton {
                     icon: "speaker"
                     text: Theme.t("试听", "Preview")
@@ -175,7 +176,7 @@ SettingsPage {
             title: Theme.t("绿灯闪烁音", "Green blink sound")
             RowLayout {
                 spacing: 6
-                Dropdown { key: "waitingSound"; options: waitingSounds }
+                Dropdown { key: "waitingSound"; options: waitingSounds; pickerWidth: 166 }
                 AsbButton {
                     icon: "speaker"
                     text: Theme.t("试听", "Preview")

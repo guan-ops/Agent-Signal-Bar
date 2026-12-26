@@ -332,7 +332,7 @@ enum CodexTokenActivityFastParser {
             return nil
         }
         var index = match.upperBound
-        return parseJSONByteInt(in: bytes, index: &index, limit: range.upperBound)
+        return CostUsageScanner.parseJSONByteInt(in: bytes, index: &index, limit: range.upperBound)
     }
 
     private static func modelName(
@@ -404,7 +404,7 @@ enum CodexTokenActivityFastParser {
         atDepth targetDepth: Int
     ) -> Int? {
         extractJSONByteField(field, from: bytes, in: range, atDepth: targetDepth) { valueIndex in
-            parseJSONByteInt(in: bytes, index: &valueIndex, limit: range.upperBound)
+            CostUsageScanner.parseJSONByteInt(in: bytes, index: &valueIndex, limit: range.upperBound)
         }
     }
 
@@ -512,34 +512,6 @@ enum CodexTokenActivityFastParser {
         }
 
         return nil
-    }
-
-    private static func parseJSONByteInt(
-        in bytes: UnsafeBufferPointer<UInt8>,
-        index: inout Int,
-        limit: Int
-    ) -> Int? {
-        var sign = 1
-        if index < limit, bytes[index] == 0x2D {
-            sign = -1
-            index += 1
-        }
-
-        var value = 0
-        var sawDigit = false
-        while index < limit {
-            let byte = bytes[index]
-            guard byte >= 0x30, byte <= 0x39 else { break }
-            sawDigit = true
-            let digit = Int(byte - 0x30)
-            let multiplied = value.multipliedReportingOverflow(by: 10)
-            if multiplied.overflow { return nil }
-            let added = multiplied.partialValue.addingReportingOverflow(digit)
-            if added.overflow { return nil }
-            value = added.partialValue
-            index += 1
-        }
-        return sawDigit ? (sign == -1 ? -value : value) : nil
     }
 
     private static func skipJSONByteWhitespace(

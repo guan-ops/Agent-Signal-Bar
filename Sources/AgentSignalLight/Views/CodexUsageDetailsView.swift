@@ -1,5 +1,33 @@
 import SwiftUI
 
+struct UsageDetailsSearch {
+    let query: String
+    let unknownProject: String
+
+    init(_ input: String, unknownProject: String) {
+        query = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.unknownProject = unknownProject
+    }
+
+    func matchesProject(_ path: String?) -> Bool {
+        query.isEmpty || ((path?.isEmpty == false ? path : nil) ?? unknownProject).localizedStandardContains(query)
+    }
+
+    func matchesSession(_ session: CodexUsageDetails.Session, selectedProject: String?) -> Bool {
+        if let selectedProject, (session.projectPath ?? "") != selectedProject { return false }
+        if matchesProject(session.projectPath) || session.id.localizedStandardContains(query)
+            || Self.shortID(session.id).localizedStandardContains(query) { return true }
+        return session.models.contains { name in
+            name.localizedStandardContains(query)
+                || CodexModelPresentation.forModel(name).displayName.localizedStandardContains(query)
+        }
+    }
+
+    static func shortID(_ id: String) -> String {
+        id.count > 24 ? "\(id.prefix(8))…\(id.suffix(8))" : id
+    }
+}
+
 struct CodexUsageDetailsView: View {
     let details: CodexUsageDetails?
     let isLoading: Bool
@@ -14,16 +42,18 @@ struct CodexUsageDetailsView: View {
     @State private var projectLimit = 3
     @State private var sessionLimit = 5
 
+    private var search: UsageDetailsSearch {
+        UsageDetailsSearch(query, unknownProject: text("未识别项目", "Unknown project"))
+    }
+
     private var projects: [CodexUsageDetails.Project] {
-        (details?.projects ?? []).filter { query.isEmpty || ($0.path ?? text("未识别项目", "Unknown project")).localizedStandardContains(query) }
+        let filter = search
+        return (details?.projects ?? []).filter { filter.matchesProject($0.path) }
     }
 
     private var sessions: [CodexUsageDetails.Session] {
-        (details?.sessions ?? []).filter { session in
-            (selectedProject == nil || (session.projectPath ?? "") == selectedProject)
-                && (query.isEmpty || ([session.id, session.projectPath ?? ""] + session.models)
-                    .contains { $0.localizedStandardContains(query) })
-        }
+        let filter = search
+        return (details?.sessions ?? []).filter { filter.matchesSession($0, selectedProject: selectedProject) }
     }
 
     var body: some View {
@@ -57,7 +87,7 @@ struct CodexUsageDetailsView: View {
                 DisclosureGroup(isExpanded: $sessionsExpanded) {
                     sessionSection.padding(.top, 6)
                 } label: {
-                    sectionLabel(text("会话", "Sessions"), count: sessions.count)
+                    sectionLabel(text("会话", "Session list"), count: sessions.count)
                 }
                 Text(provider == .claude
                      ? text("输入、缓存读取、缓存写入和输出分别计入总量。费用按模型价格估算，并非订阅账单；≥ 表示仍有未定价用量。",
@@ -76,7 +106,10 @@ struct CodexUsageDetailsView: View {
         .onChange(of: query) { _, value in
             projectLimit = 3
             sessionLimit = 5
-            if !value.isEmpty { projectsExpanded = true; sessionsExpanded = true }
+            if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                projectsExpanded = true
+                sessionsExpanded = true
+            }
         }
         .onChange(of: selectedProject) { _, value in
             sessionLimit = 5
@@ -108,7 +141,7 @@ struct CodexUsageDetailsView: View {
                         }
                         Text(project.path ?? text("日志中未提供项目路径", "Project path unavailable in log"))
                             .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                        Text(text("\(project.sessionCount) 个会话", "\(project.sessionCount) sessions"))
+                        Text(UsageCountText.sessions(project.sessionCount, text: text))
                             .foregroundStyle(.secondary)
                     }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
                         .background(selectedProject == project.id ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06),
@@ -134,18 +167,21 @@ struct CodexUsageDetailsView: View {
             ForEach(sessions.prefix(sessionLimit)) { session in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(text("会话 ", "Session ") + shortID(session.id)).fontWeight(.medium)
+                        Text(text("会话 ", "Session ") + UsageDetailsSearch.shortID(session.id)).fontWeight(.medium)
                             .help(session.id)
                         Spacer()
                         Text(cost(session.costUSD, partial: session.hasUnpricedUsage)).monospacedDigit()
                     }
                     Text(session.models.map { CodexModelPresentation.forModel($0).displayName }
                         .joined(separator: " · ")).lineLimit(2).foregroundStyle(.secondary)
-                    Text(text("输入 \(tokens(session.inputTokens)) · 缓存 \(tokens(session.cachedTokens)) · 输出 \(tokens(session.outputTokens))",
-                              "Input \(tokens(session.inputTokens)) · Cached \(tokens(session.cachedTokens)) · Output \(tokens(session.outputTokens))"))
+                    Text(text("输入 %1 · 缓存 %2 · 输出 %3", "Input %1 · Cached %2 · Output %3")
+                        .replacingOccurrences(of: "%1", with: tokens(session.inputTokens))
+                        .replacingOccurrences(of: "%2", with: tokens(session.cachedTokens))
+                        .replacingOccurrences(of: "%3", with: tokens(session.outputTokens)))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if provider == .claude {
-                        Text(text("缓存写入 \(tokens(session.cacheCreationTokens))", "Cache writes \(tokens(session.cacheCreationTokens))"))
+                        Text(text("缓存写入 %1", "Cache writes %1")
+                            .replacingOccurrences(of: "%1", with: tokens(session.cacheCreationTokens)))
                             .foregroundStyle(.secondary)
                     }
                     HStack {
@@ -162,8 +198,7 @@ struct CodexUsageDetailsView: View {
                     .asbInsetTile()
             }
             if sessions.count > sessionLimit {
-                Button(text("显示更多会话（剩余 \(sessions.count - sessionLimit)）",
-                            "Show more sessions (\(sessions.count - sessionLimit) remaining)")) { sessionLimit += 5 }
+                Button(UsageCountText.remaining(sessions.count - sessionLimit, text: text)) { sessionLimit += 5 }
             }
         }
     }
@@ -174,10 +209,6 @@ struct CodexUsageDetailsView: View {
             Spacer()
             Text("\(count)").foregroundStyle(.secondary)
         }
-    }
-
-    private func shortID(_ id: String) -> String {
-        id.count > 24 ? "\(id.prefix(8))…\(id.suffix(8))" : id
     }
 
     private func cost(_ value: Double?, partial: Bool) -> String {

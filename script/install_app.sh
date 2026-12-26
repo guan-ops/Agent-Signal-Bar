@@ -21,6 +21,8 @@ SOURCE_APP=""
 SOURCE_DMG=""
 TMP_ROOT=""
 MOUNT_DIR=""
+INSTALL_STAGE=""
+INSTALL_LOCK=""
 
 usage() {
   cat <<EOF
@@ -44,6 +46,12 @@ absolute_path() {
 }
 
 cleanup() {
+  if [[ -n "$INSTALL_STAGE" ]]; then
+    rm -rf "$INSTALL_STAGE"
+  fi
+  if [[ -n "$INSTALL_LOCK" ]]; then
+    rm -f "$INSTALL_LOCK"
+  fi
   if [[ -n "$MOUNT_DIR" && -d "$MOUNT_DIR" ]]; then
     hdiutil detach "$MOUNT_DIR" >/dev/null 2>&1 || true
   fi
@@ -52,6 +60,19 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+swap_apps() {
+  osascript -l JavaScript - "$1" "$2" <<'JXA'
+ObjC.bindFunction('renamex_np', ['int', ['char *', 'char *', 'unsigned int']])
+
+function run(argv) {
+    const RENAME_SWAP = 0x00000002
+    if ($.renamex_np(argv[0], argv[1], RENAME_SWAP) !== 0) {
+        throw new Error('Could not atomically replace the installed app. The existing app is still in place.')
+    }
+}
+JXA
+}
 
 prepare_launch_state() {
   /usr/bin/python3 - "$STATE_DIR" "$STATE_DIR_USES_DEFAULT" <<'PY'
@@ -296,27 +317,35 @@ if [[ ! -x "$APP_BUNDLE/Contents/MacOS/$APP_NAME" ]]; then
   exit 1
 fi
 SOURCE_DESCRIPTION="$APP_BUNDLE"
-if [[ -z "$TMP_ROOT" ]]; then
-  TMP_ROOT="$(mktemp -d)"
-fi
-CLEAN_APP="$TMP_ROOT/source/$APP_NAME.app"
-mkdir -p "$(dirname "$CLEAN_APP")"
+mkdir -p "$INSTALL_DIR"
+INSTALL_STAGE="$(mktemp -d "$INSTALL_DIR/.agent-signal-install.XXXXXX")"
+CLEAN_APP="$INSTALL_STAGE/$APP_NAME.app"
 ditto --norsrc "$APP_BUNDLE" "$CLEAN_APP"
 plutil -lint "$CLEAN_APP/Contents/Info.plist" >/dev/null
 codesign --verify --deep --strict --verbose=2 "$CLEAN_APP" >/dev/null 2>&1
+
+lock_path="$INSTALL_DIR/.agent-signal-install.lock"
+if ! /usr/bin/shlock -p "$$" -f "$lock_path"; then
+  echo "install_app: could not lock the installation directory at $lock_path" >&2
+  exit 1
+fi
+INSTALL_LOCK="$lock_path"
 
 if [[ "$ENABLE_LOGIN_ITEM" -eq 1 ]]; then
   prepare_launch_state
 fi
 
+if [[ -e "$INSTALLED_APP" || -L "$INSTALLED_APP" ]]; then
+  # Both bundles are on the same filesystem. A single swap leaves one at the
+  # installed path even if this process is killed before cleanup.
+  swap_apps "$CLEAN_APP" "$INSTALLED_APP"
+else
+  mv "$CLEAN_APP" "$INSTALLED_APP"
+fi
+
 if [[ "$OPEN_AFTER_INSTALL" -eq 1 ]]; then
   pkill -x "$APP_NAME" >/dev/null 2>&1 || true
 fi
-
-mkdir -p "$INSTALL_DIR"
-rm -rf "$INSTALLED_APP"
-ditto --norsrc "$CLEAN_APP" "$INSTALLED_APP"
-codesign --verify --deep --strict --verbose=2 "$INSTALLED_APP" >/dev/null 2>&1
 
 if [[ "$ENABLE_LOGIN_ITEM" -eq 1 ]]; then
   mkdir -p "$LAUNCH_AGENT_DIR"

@@ -21,6 +21,9 @@ struct CodexAccountProfile: Codable, Equatable, Identifiable, Sendable {
     var managedHomePath: String?
     var createdAt: Date
     var updatedAt: Date
+    // Compare OAuth token pairs independently of JSON formatting. No raw secrets go in the index.
+    var oauthLoginKey: String? = nil
+    var replacedLoginKeys: Set<String>? = nil
 
     var legacyAuthData: Data? {
         authDataBase64.flatMap { Data(base64Encoded: $0) }
@@ -67,6 +70,7 @@ struct CodexCurrentAccount: Equatable, Sendable {
     let planName: String?
     let authFingerprint: String
     let authFileURL: URL
+    var oauthLoginKey: String? = nil
 
     var displayName: String {
         if let email, !email.isEmpty { return email }
@@ -214,6 +218,7 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
         var accountID: String?
         var credentialKind: CodexAccountProfile.CredentialKind
         var planName: String?
+        var oauthLoginKey: String? = nil
 
         var suggestedLabel: String {
             if let email, !email.isEmpty { return email }
@@ -321,7 +326,8 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
             credentialKind: identity.credentialKind,
             planName: identity.planName,
             authFingerprint: Self.fingerprint(data),
-            authFileURL: url
+            authFileURL: url,
+            oauthLoginKey: identity.oauthLoginKey
         )
     }
 
@@ -357,6 +363,13 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
             in: accounts
         ) {
             let existing = accounts[index]
+            if let key = identity.oauthLoginKey {
+                if existing.replacedLoginKeys?.contains(key) == true && key != existing.oauthLoginKey { return existing }
+                if key == existing.oauthLoginKey,
+                   try pendingRefreshedAuthData(replacingAuthFingerprint: existing.authFingerprint) != nil {
+                    return existing
+                }
+            }
             let credentialReference = existing.credentialReference ?? Self.credentialReference(for: existing.id)
             accounts[index] = CodexAccountProfile(
                 id: existing.id,
@@ -370,7 +383,9 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
                 authDataBase64: nil,
                 managedHomePath: nil,
                 createdAt: existing.createdAt,
-                updatedAt: now
+                updatedAt: now,
+                oauthLoginKey: identity.oauthLoginKey,
+                replacedLoginKeys: existing.replacedLoginKeys
             )
             do {
                 try storeAuthData(data, reference: credentialReference)
@@ -416,7 +431,8 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
             authDataBase64: nil,
             managedHomePath: nil,
             createdAt: now,
-            updatedAt: now
+            updatedAt: now,
+            oauthLoginKey: identity.oauthLoginKey
         )
         try storeAuthData(data, reference: credentialReference)
         accounts.append(account)
@@ -461,7 +477,8 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
 
     func persistRefreshedAuthData(
         _ data: Data,
-        replacingAuthFingerprint authFingerprint: String
+        replacingAuthFingerprint authFingerprint: String,
+        previousAuthData: Data? = nil
     ) throws {
         try CodexActiveAuthFileCoordinator.withLock {
             let identity = try parseAuthIdentity(data: data, authFileURL: authFileURL())
@@ -496,6 +513,17 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
                 }
                 let credentialReference = existing.credentialReference
                     ?? Self.credentialReference(for: existing.id)
+                // The caller already read the previous login. This also covers pre-upgrade
+                // indexes without a token-pair key, without reading the Keychain again.
+                let previousKey = previousAuthData.flatMap { original -> String? in
+                    guard Self.fingerprint(original) == authFingerprint else { return nil }
+                    return try? parseAuthIdentity(data: original, authFileURL: authFileURL()).oauthLoginKey
+                } ?? existing.oauthLoginKey
+                // An external client may restore a login from more than one refresh ago.
+                var superseded = existing.replacedLoginKeys ?? []
+                if let previousKey { superseded.insert(previousKey) }
+                if let key = existing.oauthLoginKey { superseded.insert(key) }
+                if let key = identity.oauthLoginKey { superseded.remove(key) }
                 let now = Date()
                 let updated = CodexAccountProfile(
                     id: existing.id,
@@ -509,7 +537,9 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
                     authDataBase64: nil,
                     managedHomePath: nil,
                     createdAt: existing.createdAt,
-                    updatedAt: now
+                    updatedAt: now,
+                    oauthLoginKey: identity.oauthLoginKey,
+                    replacedLoginKeys: superseded.isEmpty ? nil : superseded
                 )
                 try storeAuthData(data, reference: credentialReference)
                 accounts[index] = updated
@@ -576,6 +606,10 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
                 in: accounts
             )
             let existing = existingIndex.map { accounts[$0] }
+            if let existing, let key = identity.oauthLoginKey,
+               existing.replacedLoginKeys?.contains(key) == true && key != existing.oauthLoginKey {
+                return (existing, nil as URL?)
+            }
             let existingManagedHomeToRemove = existing?.managedHomePath.flatMap(URL.init(fileURLWithPath:))
             let id = existing?.id ?? UUID()
             let credentialReference = existing?.credentialReference ?? Self.credentialReference(for: id)
@@ -592,7 +626,9 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
                 authDataBase64: nil,
                 managedHomePath: nil,
                 createdAt: existing?.createdAt ?? now,
-                updatedAt: now
+                updatedAt: now,
+                oauthLoginKey: identity.oauthLoginKey,
+                replacedLoginKeys: existing?.replacedLoginKeys
             )
             try storeAuthData(data, reference: credentialReference)
 
@@ -888,7 +924,8 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
             email: current.email,
             accountID: current.accountID,
             credentialKind: current.credentialKind,
-            planName: current.planName
+            planName: current.planName,
+            oauthLoginKey: current.oauthLoginKey
         )
         return matchingAccountIndex(
             identity: identity,
@@ -902,18 +939,26 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
         fingerprint: String,
         in accounts: [CodexAccountProfile]
     ) -> Int? {
+        if let exact = accounts.firstIndex(where: { $0.authFingerprint == fingerprint }) { return exact }
+        let owner = normalize(identity.email)?.lowercased()
         if let accountID = normalize(identity.accountID) {
-            return accounts.firstIndex(where: { normalize($0.accountID) == accountID })
+            return accounts.firstIndex {
+                normalize($0.accountID) == accountID && normalize($0.email)?.lowercased() == owner
+                    && $0.credentialKind == identity.credentialKind
+            }
         }
-        if let email = normalize(identity.email),
+        if let email = owner,
            let index = accounts.firstIndex(where: {
-               normalize($0.email) == email
+               normalize($0.email)?.lowercased() == email
                    && normalize($0.accountID) == nil
                    && $0.credentialKind == identity.credentialKind
            }) {
             return index
         }
-        return accounts.firstIndex { $0.authFingerprint == fingerprint }
+        guard owner == nil, let key = identity.oauthLoginKey else { return nil }
+        return accounts.firstIndex {
+            $0.accountID == nil && $0.email == nil && ($0.oauthLoginKey == key || $0.replacedLoginKeys?.contains(key) == true)
+        }
     }
 
     private func uniqueLabel(
@@ -1139,13 +1184,7 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
             payload?["preferred_username"],
             authPayload?["email"]
         ])
-        let accountID = firstString([
-            stringValue(in: tokens, keys: ["account_id", "accountId"]),
-            json["account_id"],
-            json["accountId"],
-            authPayload?["chatgpt_account_id"],
-            payload?["chatgpt_account_id"]
-        ])
+        let accountID = Self.oauthAccountID(json: json, tokens: tokens, payload: payload)
         let planName = firstString([
             authPayload?["plan"],
             authPayload?["plan_name"],
@@ -1164,14 +1203,27 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
             json["plan_type"]
         ])
 
-        let hasOAuthTokens = stringValue(in: tokens, keys: ["access_token", "accessToken"]) != nil
-        guard hasOAuthTokens else { throw CodexAccountManagerError.invalidAuthFile(authFileURL.path) }
+        guard let access = stringValue(in: tokens, keys: ["access_token", "accessToken"]) else {
+            throw CodexAccountManagerError.invalidAuthFile(authFileURL.path)
+        }
+        let refresh = stringValue(in: tokens, keys: ["refresh_token", "refreshToken"]) ?? ""
         return ParsedAuthIdentity(
             email: normalize(email),
             accountID: normalize(accountID),
             credentialKind: .oauth,
-            planName: normalize(planName)
+            planName: normalize(planName),
+            oauthLoginKey: Self.fingerprint(try JSONEncoder().encode([access, refresh]))
         )
+    }
+
+    static func oauthAccountID(json: [String: Any], tokens: [String: Any], payload: [String: Any]?) -> String? {
+        let auth = payload?["https://api.openai.com/auth"] as? [String: Any]
+        for field in [tokens["account_id"], tokens["accountId"], json["account_id"], json["accountId"],
+                      auth?["chatgpt_account_id"], payload?["chatgpt_account_id"]] {
+            if let value = (field as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty { return value }
+        }
+        return nil
     }
 
     private func stringValue(in dictionary: [String: Any], keys: [String]) -> String? {
@@ -1197,7 +1249,7 @@ final class CodexAccountManager: CodexAccountManaging, CodexRefreshedCredentialP
         return trimmed
     }
 
-    private static func jwtPayload(_ token: String) -> [String: Any]? {
+    static func jwtPayload(_ token: String) -> [String: Any]? {
         let parts = token.split(separator: ".")
         guard parts.count >= 2 else { return nil }
         var payload = String(parts[1])

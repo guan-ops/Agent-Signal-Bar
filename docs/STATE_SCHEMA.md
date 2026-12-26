@@ -60,15 +60,21 @@ Session fields:
 | `last_event` | no | Last source event that produced the signal. |
 | `updated_at` | yes | ISO-8601 session update time. |
 | `signal_timestamp` | no | Unix seconds with fractions for ordering signals written by the macOS app. Older records fall back to `updated_at`. |
+| `quota_timestamp` | no | Fractional Unix time of the last quota sample on macOS. Older records use the quota's own `updated_at`. |
+| `original_session_id` | no | Original Hook ID when the store added a prefix to resolve a collision. A missing field means the key is the original ID. |
 
 Hook commands keep the original session ID when it is unambiguous. If another
 source already uses the same ID, its new peer gets a source prefix. Subsequent
-events from that peer keep the prefixed ID. An explicit `--session` still
+events from that peer keep the prefixed ID, even after the other source exits.
+For example, the distinct inputs `alpha:x` and `x` from `alpha` stay separate.
+An explicit `--session` still
 targets the given ID. Both platforms ignore signals dated more than 60 seconds
 into the future. Windows stores milliseconds directly in `updated_at`.
 
 
-Bare CLI signal commands that do not pass `--session` are stored as session id `manual` with agent `manual` and event `ManualSet`. This keeps manual testing and menu buttons inside the same aggregation model as Codex, Claude Code, and local scripts. Manual `idle` / `reset` clears sessions instead of leaving a stale manual session behind.
+Bare CLI signal commands that do not pass `--session` are stored as session id `manual` with agent `manual` and event `ManualSet`. This keeps manual testing and menu buttons inside the same aggregation model as Codex, Claude Code, and local scripts. Manual `idle` and `reset` clear all sessions. Recent events remain available for history. The display stops replay at a reset and excludes earlier events for an ended session. Time limits also apply to alerts reconstructed from events.
+
+On macOS, an older quota sample cannot replace a newer sample for the same session. Updating a quota leaves the completion timer and permission hold interval unchanged.
 
 Event fields:
 

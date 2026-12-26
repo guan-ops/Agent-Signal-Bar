@@ -1,11 +1,67 @@
 import AppKit
 import Foundation
 import XCTest
+@testable import AgentSignalLight
 @testable import AgentSignalLightUI
 @testable import AgentSignalLightCore
 
 @MainActor
 final class StatusBarIconRendererTests: XCTestCase {
+    func testNativeStatusMenuKeepsItsContentUntilTrackingEnds() async {
+        let lifetime = StatusBarController.NativeMenuLifetime()
+        var builds = 0
+        var releases = 0
+        lifetime.prepare {
+            builds += 1
+            lifetime.prepare { XCTFail("A nested update must not replace the view being built") }
+        }
+        lifetime.willOpen()
+        for _ in 0..<10 { lifetime.prepare { builds += 1 } }
+        XCTAssertEqual(builds, 1)
+
+        lifetime.didClose { releases += 1 }
+        XCTAssertEqual(releases, 0)
+        await drainMenuCallbacks()
+        XCTAssertEqual(releases, 1)
+        lifetime.prepare { builds += 1 }
+        XCTAssertEqual(builds, 2)
+    }
+
+    func testNativeStatusMenuReopeningSupersedesPendingCleanup() async {
+        let lifetime = StatusBarController.NativeMenuLifetime()
+        var contents = ""
+        lifetime.prepare { contents = "first" }
+        lifetime.willOpen()
+        lifetime.didClose { contents = "" }
+        lifetime.prepare { contents = "second" }
+        lifetime.willOpen()
+        await drainMenuCallbacks()
+        XCTAssertEqual(contents, "second")
+
+        lifetime.didClose { contents = "" }
+        await drainMenuCallbacks()
+        XCTAssertEqual(contents, "")
+    }
+
+    func testNativeStatusMenuOnlyMostRecentCloseReleasesContent() async {
+        let lifetime = StatusBarController.NativeMenuLifetime()
+        var releases = [String]()
+        for opening in ["first", "second"] {
+            lifetime.prepare {}
+            lifetime.willOpen()
+            lifetime.didClose { releases.append(opening) }
+        }
+        XCTAssertTrue(releases.isEmpty)
+        await drainMenuCallbacks()
+        XCTAssertEqual(releases, ["second"])
+    }
+
+    private func drainMenuCallbacks() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
     
     func testMacOSStatusBarBreathingChangesRenderedActiveArea() throws {
         let breathing = SignalEffectCustomization(activeEffect: .greenBreathing)

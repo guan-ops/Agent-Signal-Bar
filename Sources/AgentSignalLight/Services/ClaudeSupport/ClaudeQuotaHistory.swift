@@ -35,7 +35,7 @@ final class ClaudeQuotaHistory {
         var predicted = false
         var threshold = 20
     }
-    private struct Document: Codable {
+    private struct Document: Codable, Sendable {
         var version = 1
         var series: [String: [String: [ClaudeQuotaSample]]] = [:]
         var aliases: [String: String] = [:]
@@ -43,10 +43,11 @@ final class ClaudeQuotaHistory {
         var emitted: [String: Date]? = nil
     }
     private var document = Document()
+    private static let diskQueue = DispatchQueue(label: "com.agentsignallight.claude-quota-history", qos: .utility)
     private let fileURL: URL?
     init(fileURL: URL? = nil) {
         self.fileURL = fileURL
-        if let fileURL, let data = try? Data(contentsOf: fileURL), data.count <= 8_388_608,
+        if let fileURL, let data = Self.diskQueue.sync(execute: { try? Data(contentsOf: fileURL) }), data.count <= 8_388_608,
            let decoded = try? JSONDecoder().decode(Document.self, from: data), decoded.version == 1 {
             document = decoded
         }
@@ -58,16 +59,25 @@ final class ClaudeQuotaHistory {
     func samples(snapshot: ClaudeUsageSnapshot, windowID: String) -> [ClaudeQuotaSample] {
         document.series[owner(snapshot)]?[windowID] ?? []
     }
-    func clear() { document = Document(); persist() }
+    func clear() {
+        document = Document()
+        persist()
+        Self.flushPendingWrites()
+    }
+
+    static func flushPendingWrites() { diskQueue.sync {} }
 
     func record(_ snapshot: ClaudeUsageSnapshot, preferences: Preferences, now: Date = Date()) -> [ClaudeQuotaNotice] {
         guard snapshot.isFresh(at: now), !snapshot.credentialID.hasPrefix("cli-unverified-") else { return [] }
         let provisional = ClaudeValue.key(snapshot.source + "|" + snapshot.credentialID)
+        var changed = false
         if let verified = snapshot.accountKey {
+            changed = document.aliases[provisional] != verified
             if let old = document.aliases[provisional], old != verified {
                 // A conflicting owner never inherits the old bucket.
                 document.series.removeValue(forKey: provisional)
-            } else if let pending = document.series.removeValue(forKey: provisional), provisional != verified {
+            } else if provisional != verified, let pending = document.series.removeValue(forKey: provisional) {
+                changed = true
                 for (window, rows) in pending {
                     let merged = (document.series[verified]?[window] ?? []) + rows.filter { $0.date < snapshot.updatedAt }
                     document.series[verified, default: [:]][window] = unique(merged)
@@ -80,6 +90,7 @@ final class ClaudeQuotaHistory {
         for window in snapshot.historyWindows where window.usedPercent.isFinite && (0...100).contains(window.usedPercent) {
             var rows = document.series[key]?[window.id] ?? []
             guard rows.last.map({ $0.date < snapshot.updatedAt }) ?? true else { continue }
+            changed = true
             let previous = rows.last
             let sample = ClaudeQuotaSample(date: snapshot.updatedAt, usedPercent: window.usedPercent, resetsAt: window.resetsAt)
             let remaining = 100 - window.usedPercent
@@ -110,6 +121,7 @@ final class ClaudeQuotaHistory {
                 }
             }
         }
+        guard changed else { return [] }
         if document.series.count > 32 {
             let keep = Set(document.series.keys.sorted {
                 latestDate(document.series[$0]) > latestDate(document.series[$1])
@@ -120,11 +132,24 @@ final class ClaudeQuotaHistory {
             let valid = document.aliases.filter { document.series[$0.value] != nil }.sorted { $0.key < $1.key }
             document.aliases = Dictionary(uniqueKeysWithValues: valid.suffix(128).map { ($0.key, $0.value) })
         }
-        let dates = document.series.values.flatMap { $0.values.flatMap { $0.map(\.date) } }.sorted(by: >)
-        if dates.count > 40_000 {
-            let cutoff = dates[39_999]
-            for key in document.series.keys {
-                document.series[key] = document.series[key]?.mapValues { $0.filter { $0.date >= cutoff } }
+        let windows = document.series.values.flatMap { $0.values }
+        let excess = windows.reduce(0) { $0 + $1.count } - 40_000
+        if excess > 0 {
+            // Each window is chronological. Only its oldest rows can determine the cutoff.
+            let oldest = windows.flatMap { $0.prefix(excess).map(\.date) }.sorted()
+            let cutoff = oldest[excess - 1]
+            var tiesToRemove = excess - oldest.prefix(while: { $0 < cutoff }).count
+            for account in document.series.keys.sorted() {
+                for window in document.series[account, default: [:]].keys.sorted() {
+                    guard let rows = document.series[account]?[window], let first = rows.first, first.date <= cutoff else { continue }
+                    let kept = rows.drop { sample in
+                        if sample.date < cutoff { return true }
+                        guard sample.date == cutoff, tiesToRemove > 0 else { return false }
+                        tiesToRemove -= 1
+                        return true
+                    }
+                    if kept.count < rows.count { document.series[account]?[window] = Array(kept) }
+                }
             }
         }
         document.predictedCycles = document.predictedCycles.filter { now.timeIntervalSince($0.value) < 56 * 86400 }
@@ -173,10 +198,13 @@ final class ClaudeQuotaHistory {
         windows?.values.compactMap { $0.last?.date }.max() ?? .distantPast
     }
     private func persist() {
-        guard let fileURL, let data = try? JSONEncoder().encode(document) else { return }
-        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: fileURL, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        guard let fileURL else { return }
+        Self.diskQueue.async { [document] in
+            guard let data = try? JSONEncoder().encode(document) else { return }
+            try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: fileURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        }
     }
 }
 

@@ -197,7 +197,7 @@ enum PiSessionCostScanner {
         return false
     }
 
-    private static func defaultPiSessionsRoot(options: Options) -> URL {
+    static func defaultPiSessionsRoot(options: Options = .init()) -> URL {
         if let override = options.piSessionsRoot { return override }
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".pi", isDirectory: true)

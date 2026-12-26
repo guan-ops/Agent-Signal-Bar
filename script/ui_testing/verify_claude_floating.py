@@ -35,7 +35,7 @@ with (root/'session.jsonl').open('a') as history:
  history.write(json.dumps({'type':'assistant','timestamp':yesterday,'sessionId':'fixture','requestId':'prior-day','message':{'id':'prior-day','model':'claude-sonnet-4-6','usage':{'input_tokens':500,'output_tokens':100}}})+'\n')
 expected_tokens=1000 if a.token_window=='today' else 1600
 hook('claude','UserPromptSubmit')
-log=(r/'runtime.log').open('w');proc=subprocess.Popen(['/usr/bin/sandbox-exec','-f',str(profile),str(app/'Contents/MacOS/AgentSignalLight'),'-settingsPreferenceDefaultsVersion','1','-codexOpenAICookieMode','off','-claude.credentialConsent','NO','-isDebugFileLoggingEnabled','NO','-isFloatingSignalSoundEnabled','NO','-isFloatingSignalEnabled','YES','-isFloatingSignalQuotaBadgeEnabled','YES','-isFloatingSignalTokenBadgeEnabled','YES','-floatingSignalTokenBadgeWindow',a.token_window,'-appLanguage','en'],env=env,stdout=log,stderr=log)
+log=(r/'runtime.log').open('w');proc=subprocess.Popen(['/usr/bin/sandbox-exec','-f',str(profile),str(app/'Contents/MacOS/AgentSignalLight'),'-settingsPreferenceDefaultsVersion','1','-codexOpenAICookieMode','off','-claude.credentialConsent','<false/>','-isDebugFileLoggingEnabled','<false/>','-isFloatingSignalSoundEnabled','<false/>','-isFloatingSignalEnabled','<true/>','-isFloatingSignalQuotaBadgeEnabled','<true/>','-isFloatingSignalTokenBadgeEnabled','<true/>','-floatingSignalTokenBadgeWindow',a.token_window,'-appLanguage','en'],env=env,stdout=log,stderr=log)
 def wait_for(name,predicate,timeout=25):
  end=time.monotonic()+timeout;d={}
  while time.monotonic()<end and proc.poll() is None:

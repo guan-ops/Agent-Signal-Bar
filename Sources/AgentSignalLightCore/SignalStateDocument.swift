@@ -6,8 +6,11 @@ public struct SessionRecord: Codable, Equatable, Sendable {
     public var lastEvent: String?
     public var updatedAt: Date
     public var quota: AgentQuotaStatus?
-    // Preserve signal ordering without changing the ISO-8601 format used by existing CLI clients.
+    // The ISO-8601 fields used by existing CLI clients round down to whole seconds.
     var signalTimestamp: TimeInterval?
+    var quotaTimestamp: TimeInterval?
+    // Only set when the store disambiguated a hook ID. A literal "agent:id" is valid input too.
+    var originalSessionID: String?
 
     public init(
         agent: String? = nil,
@@ -22,6 +25,18 @@ public struct SessionRecord: Codable, Equatable, Sendable {
         self.updatedAt = updatedAt
         self.quota = quota
         self.signalTimestamp = updatedAt.timeIntervalSince1970
+        self.quotaTimestamp = quota?.updatedAt.timeIntervalSince1970
+    }
+
+    @discardableResult
+    mutating func updateQuotaIfCurrent(_ incoming: AgentQuotaStatus) -> Bool {
+        let timestamp = incoming.updatedAt.timeIntervalSince1970
+        if let quota, (quotaTimestamp ?? quota.updatedAt.timeIntervalSince1970) > timestamp {
+            return false
+        }
+        quota = incoming
+        quotaTimestamp = timestamp
+        return true
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -31,6 +46,8 @@ public struct SessionRecord: Codable, Equatable, Sendable {
         case updatedAt = "updated_at"
         case quota
         case signalTimestamp = "signal_timestamp"
+        case quotaTimestamp = "quota_timestamp"
+        case originalSessionID = "original_session_id"
     }
 }
 

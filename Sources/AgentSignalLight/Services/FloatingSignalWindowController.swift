@@ -68,14 +68,16 @@ final class FloatingSignalWindowController: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
     private var hostingController: NSHostingController<FloatingSignalPanelView>?
     private var cancellables = Set<AnyCancellable>()
-    private let soundPlayer = FloatingSignalSoundPlayer()
+    private let soundPlayer: any FloatingSignalSoundPlaying
     private var lastSoundSignature: String?
     private var didPrimeSoundState = false
     private var isApplyingFrame = false
     private var nextScaleResizeAnchor: ResizeAnchor?
     private var wasActiveGreenLitForSound = false
 
-    init(model: MenuBarStatusModel, openSettings: @escaping () -> Void) {
+    init(model: MenuBarStatusModel, soundPlayer: any FloatingSignalSoundPlaying = FloatingSignalSoundPlayer(),
+         openSettings: @escaping () -> Void) {
+        self.soundPlayer = soundPlayer
         self.model = model
         self.openSettings = openSettings
         super.init()
@@ -174,14 +176,41 @@ final class FloatingSignalWindowController: NSObject, NSWindowDelegate {
         }
         .store(in: &cancellables)
 
+        // @Published emits before storage changes. Stop synchronously from the incoming values,
+        // then evaluate the new snapshot on the main actor after the setter has returned.
+        let visible = model.$isStatusBarIconEnabled.combineLatest(model.$isFloatingSignalEnabled)
+            .map { statusBar, floating in statusBar || floating }
+            .removeDuplicates()
+        let availability = model.$isFloatingSignalSoundEnabled.removeDuplicates()
+            .combineLatest(visible, model.$isFloatingSignalCompletionSoundEnabled.removeDuplicates(),
+                           model.$isFloatingSignalWaitingSoundEnabled.removeDuplicates())
+            .handleEvents(receiveOutput: { [weak self] enabled, visible, completion, waiting in
+                guard let self else { return }
+                if !enabled || !visible || !completion {
+                    // On resume, prime from the current state; never replay a muted completion.
+                    self.didPrimeSoundState = false
+                    self.lastSoundSignature = nil
+                }
+                if !enabled || !visible || !waiting { self.wasActiveGreenLitForSound = false }
+                if !enabled {
+                    self.soundPlayer.stopAll()
+                } else {
+                    // A settings preview is explicit even when both lights are hidden.
+                    if !visible || !completion {
+                        self.soundPlayer.stop(cue: .completion, includingPreview: !completion)
+                    }
+                    if !visible || !waiting {
+                        self.soundPlayer.stop(cue: .waiting, includingPreview: !waiting)
+                    }
+                }
+            })
+
         let soundStatePublishers: [AnyPublisher<Void, Never>] = [
             model.$snapshot.map { _ in () }.eraseToAnyPublisher(),
             model.$desktopAppSessions.map { _ in () }.eraseToAnyPublisher(),
             model.$statusLightOverride.map { _ in () }.eraseToAnyPublisher(),
             model.$isMonitoringPaused.map { _ in () }.eraseToAnyPublisher(),
-            model.$isStatusBarIconEnabled.map { _ in () }.eraseToAnyPublisher(),
-            model.$isFloatingSignalEnabled.map { _ in () }.eraseToAnyPublisher(),
-            model.$isFloatingSignalSoundEnabled.map { _ in () }.eraseToAnyPublisher()
+            availability.map { _ in () }.eraseToAnyPublisher()
         ]
 
         for publisher in soundStatePublishers {
@@ -416,22 +445,12 @@ final class FloatingSignalWindowController: NSObject, NSWindowDelegate {
     }
 
     private func evaluateCompletionSound() {
-        guard model.isSignalSoundSurfaceEnabled, model.isFloatingSignalSoundEnabled else {
-            didPrimeSoundState = true
-            lastSoundSignature = nil
-            soundPlayer.stopAll()
-            return
-        }
-
-        guard isSoundEnabled(for: .completion) else {
-            soundPlayer.stop(cue: .completion)
-            return
-        }
+        guard model.isSignalSoundSurfaceEnabled, isSoundEnabled(for: .completion) else { return }
 
         guard model.floatingSignalLightSnapshot.aggregate.displayState == .completed else {
             didPrimeSoundState = true
             lastSoundSignature = nil
-            soundPlayer.stop(cue: .completion)
+            soundPlayer.stop(cue: .completion, includingPreview: false)
             return
         }
 
@@ -455,21 +474,17 @@ final class FloatingSignalWindowController: NSObject, NSWindowDelegate {
     }
 
     private func previewSignalSound(cue: FloatingSignalSoundCue) {
-        guard let asset = soundAsset(for: cue) else { return }
-        soundPlayer.preview(asset: asset, level: model.floatingSignalSoundLevel)
+        guard isSoundEnabled(for: cue), let asset = soundAsset(for: cue) else { return }
+        soundPlayer.preview(asset: asset, cue: cue, level: model.floatingSignalSoundLevel)
     }
 
     private func evaluateActiveGreenPulseSound(tickOverride: Int? = nil) {
-        guard model.isSignalSoundSurfaceEnabled, isSoundEnabled(for: .waiting) else {
-            wasActiveGreenLitForSound = false
-            soundPlayer.stop(cue: .waiting)
-            return
-        }
+        guard model.isSignalSoundSurfaceEnabled, isSoundEnabled(for: .waiting) else { return }
 
         let signal = model.floatingSignalLightSnapshot.aggregate
         guard signal.displayState == .active, !model.floatingSignalLightAllLightsOn else {
             wasActiveGreenLitForSound = false
-            soundPlayer.stop(cue: .waiting)
+            soundPlayer.stop(cue: .waiting, includingPreview: false)
             return
         }
 
@@ -763,58 +778,46 @@ struct FloatingSignalPanelView: View {
                 action: toggleSound
             )
             Button(model.text("试听完成音", "Preview Completion Sound"), action: previewCompletionSound)
+                .disabled(!model.isFloatingSignalSoundEnabled || !model.isFloatingSignalCompletionSoundEnabled)
             Button(model.text("试听闪烁音", "Preview Flash Sound"), action: previewWaitingSound)
+                .disabled(!model.isFloatingSignalSoundEnabled || !model.isFloatingSignalWaitingSoundEnabled)
         }
         .preferredColorScheme(model.appTheme.colorScheme)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(model.text("悬浮信号灯", "Floating Signal Light"))
         .accessibilityValue(model.displayName(for: cachedLightSnapshot.aggregate))
-        .onReceive(model.$snapshot) { _ in
-            refreshCachedSnapshots()
-            persistVisibleBadgeCornersSoon()
-        }
-        .onReceive(model.$desktopAppSessions) { _ in
-            refreshCachedSnapshots()
-            persistVisibleBadgeCornersSoon()
-        }
-        .onReceive(model.$statusLightOverride) { _ in
+        // @Published emits before the model assigns the new value. Read after SwiftUI
+        // has observed the whole change, including a provider and selection mode set together.
+        .onChange(of: snapshotInputs) { _, _ in
             refreshCachedSnapshots()
         }
-        .onReceive(model.$isMonitoringPaused) { _ in
-            refreshCachedSnapshots()
+        .onChange(of: [shouldShowInfoBadge, floatingQuotaStatus != nil, shouldShowTokenBadge], initial: true) { _, _ in
             persistVisibleBadgeCornersSoon()
         }
-        .onReceive(model.$latestAgentQuota) { _ in
-            refreshCachedSnapshots()
-            persistVisibleBadgeCornersSoon()
-        }
-        .onReceive(model.$isFloatingSignalInfoBadgeEnabled) { _ in
-            refreshCachedSnapshots()
-            persistVisibleBadgeCornersSoon()
-        }
-        .onReceive(model.$isFloatingSignalQuotaBadgeEnabled) { _ in
-            refreshCachedSnapshots()
-            persistVisibleBadgeCornersSoon()
-        }
-        .onReceive(model.$isFloatingSignalTokenBadgeEnabled) { _ in
-            refreshCachedSnapshots()
-            persistVisibleBadgeCornersSoon()
-        }
-        .onReceive(model.$latestAgentTokenUsage) { _ in
-            refreshCachedSnapshots()
-            persistVisibleBadgeCornersSoon()
-        }
-        .onChange(of: model.signalLightAgentScopes) { _, _ in
-            refreshCachedSnapshots()
-            persistVisibleBadgeCornersSoon()
-        }
-        .onChange(of: model.signalLightAgentSelectionMode) { _, _ in
-            refreshCachedSnapshots()
-            persistVisibleBadgeCornersSoon()
-        }
-        .task {
-            persistVisibleBadgeCornersSoon()
-        }
+    }
+
+    private struct SnapshotInputs: Equatable {
+        let snapshot: SignalSnapshot
+        let desktopSessions: [SessionStatus]
+        let scopes: Set<SignalLightAgentScope>
+        let selection: SignalLightAgentSelectionMode
+        let idleFallback: Bool
+        let paused: Bool
+        let overrideSignal: AgentSignal?
+    }
+
+    // Animation ticks and effect settings are read by the lamp view itself. They
+    // don't change which sessions supply the signal or the running-count badge.
+    private var snapshotInputs: SnapshotInputs {
+        SnapshotInputs(
+            snapshot: model.snapshot,
+            desktopSessions: model.desktopAppSessions,
+            scopes: model.signalLightAgentScopes,
+            selection: model.signalLightAgentSelectionMode,
+            idleFallback: model.isSignalLightIdleFallbackEnabled,
+            paused: model.isMonitoringPaused,
+            overrideSignal: model.floatingSignalStatusLightOverride?.signal
+        )
     }
 
     private var showsResizeHandle: Bool {
@@ -1104,16 +1107,18 @@ struct FloatingSignalPanelView: View {
                 + quotaBadgeText(for: content) + " · " + model.claudeFloatingQuotaMessage
         }
         guard model.liveCodexBadgeWindow(quota) != nil else {
-            return model.text(
-                "\(model.displayName(for: model.floatingSignalQuotaBadgeWindow))额度暂不可用，点击查看可用额度。",
-                "\(model.displayName(for: model.floatingSignalQuotaBadgeWindow)) quota is unavailable. Click to view available quota."
+            return model.formattedText(
+                "%1额度暂不可用，点击查看可用额度。",
+                "%1 quota is unavailable. Click to view available quota.",
+                model.displayName(for: model.floatingSignalQuotaBadgeWindow)
             )
         }
         let percent = quotaBadgeText(for: content)
         let identity = model.codexQuotaIdentityPresentation(for: quota)
-        return model.text(
-            "\(identity.title)剩余额度 \(percent) · \(identity.context)",
-            "\(identity.title) quota remaining \(percent) · \(identity.context)"
+        return model.formattedText(
+            "%1剩余额度 %2 · %3",
+            "%1 quota remaining %2 · %3",
+            identity.title, percent, identity.context
         )
     }
 
@@ -1314,9 +1319,10 @@ struct FloatingSignalPanelView: View {
     }
 
     private var tokenBadgeHelp: String {
-        return model.text(
-            "\(model.floatingUsageProviderName) · 本机 Token 使用量 \(tokenBadgeText) · \(model.displayName(for: model.floatingSignalTokenBadgeWindow))",
-            "\(model.floatingUsageProviderName) · Device token usage \(tokenBadgeText) · \(model.displayName(for: model.floatingSignalTokenBadgeWindow))"
+        return model.formattedText(
+            "%1 · 本机 Token 使用量 %2 · %3",
+            "%1 · Device token usage %2 · %3",
+            model.floatingUsageProviderName, tokenBadgeText, model.displayName(for: model.floatingSignalTokenBadgeWindow)
         )
     }
 
@@ -2200,9 +2206,8 @@ private struct FloatingSignalInfoPanelAnchor: NSViewRepresentable {
     }
 }
 
-/// Where a floating detail panel opens: beside the floating light's window, never over the
-/// light, its badges or its controls. The side the badge is on is tried first; the panel is
-/// vertically level with the badge and kept on screen.
+/// Prefer the side of the floating light nearest the badge. On narrow displays
+/// place the detail panel above or below the entire light when a side won't fit.
 enum FloatingPopoverPlacement {
     static let gap: CGFloat = 8
     static let screenMargin: CGFloat = 8
@@ -2214,16 +2219,24 @@ enum FloatingPopoverPlacement {
         let fitsRight = rightX + size.width <= visibleFrame.maxX - screenMargin
         let prefersLeft = anchor.midX <= window.midX
         let x: CGFloat
-        if prefersLeft ? fitsLeft : (!fitsRight && fitsLeft) {
-            x = leftX
-        } else if fitsRight {
-            x = rightX
+        let y: CGFloat
+        if fitsLeft || fitsRight {
+            x = fitsLeft && (prefersLeft || !fitsRight) ? leftX : rightX
+            y = anchor.midY - size.height / 2
         } else {
-            // No room on either side: keep the old placement above the badge.
-            x = anchor.maxX - size.width + 4
+            x = anchor.midX - size.width / 2
+            let above = visibleFrame.maxY - screenMargin - window.maxY
+            let below = window.minY - visibleFrame.minY - screenMargin
+            let needed = size.height + gap
+            let useAbove: Bool
+            if above >= needed && below >= needed {
+                useAbove = anchor.midY >= window.midY
+            } else {
+                // Also minimize overlap if neither remaining space can fit the panel.
+                useAbove = above >= below
+            }
+            y = useAbove ? window.maxY + gap : window.minY - gap - size.height
         }
-        let besideWindow = fitsLeft || fitsRight
-        let y = besideWindow ? anchor.midY - size.height / 2 : anchor.maxY - 2
         let clampedX = min(max(x, visibleFrame.minX + screenMargin), visibleFrame.maxX - size.width - screenMargin)
         let clampedY = min(max(y, visibleFrame.minY + screenMargin), visibleFrame.maxY - size.height - screenMargin)
         return NSRect(origin: NSPoint(x: clampedX, y: clampedY), size: size)
@@ -2683,11 +2696,13 @@ private struct CodexFloatingQuotaPopoverView: View {
         badgeWindow: FloatingSignalQuotaBadgeWindow
     ) -> some View {
         let window = model.quotaWindow(for: badgeWindow, quota: quota)
-        return FloatingUsageChoiceRow(title: model.quotaTitleLine(for: badgeWindow, quota: quota),
-            subtitle: model.quotaResetText(for: window, badgeWindow: badgeWindow),
-            isSelected: model.floatingSignalQuotaBadgeWindow == badgeWindow,
-            remainingPercent: window?.remainingPercent,
-            action: { model.setFloatingSignalQuotaBadgeWindow(badgeWindow) })
+        return QuotaWindowTimeline(dates: [window?.resetsAt]) { now in
+            let row = model.quotaWindowPresentation(for: badgeWindow, quota: quota, now: now)
+            FloatingUsageChoiceRow(title: row.titleLine, subtitle: row.detail,
+                isSelected: model.floatingSignalQuotaBadgeWindow == badgeWindow,
+                remainingPercent: row.remainingPercent,
+                action: { model.setFloatingSignalQuotaBadgeWindow(badgeWindow) })
+        }
     }
 
     private func unavailableQuotaRow(_ badgeWindow: FloatingSignalQuotaBadgeWindow) -> some View {
@@ -2702,9 +2717,6 @@ private struct CodexFloatingQuotaPopoverView: View {
 
     private func localObservationRow(_ observation: AgentQuotaStatus) -> some View {
         let identity = model.codexQuotaIdentityPresentation(for: observation)
-        let summaries = model.quotaBadgeWindows(for: observation)
-            .map { model.quotaTitleLine(for: $0, quota: observation) }
-            .joined(separator: " · ")
 
         return VStack(alignment: .leading, spacing: 2) {
             Text(model.text("本地会话观察（未合并）", "Local session observation (not merged)"))
@@ -2726,10 +2738,12 @@ private struct CodexFloatingQuotaPopoverView: View {
                     .truncationMode(.middle)
             }
 
-            Text(summaries)
-                .font(ASB.Typeface.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+            QuotaWindowTimeline(dates: [observation.primaryWindow?.resetsAt, observation.secondaryWindow?.resetsAt]) { now in
+                Text(model.quotaObservationSummary(observation, now: now))
+                    .font(ASB.Typeface.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
 
             Text(identity.context)
                 .font(ASB.Typeface.caption)
@@ -2814,7 +2828,7 @@ struct FloatingSignalInfoPopoverView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .help(model.text("显示 \(provider.rawValue) 的状态灯", "Show \(provider.rawValue) signal lights"))
+                        .help(model.formattedText("显示 %1 的状态灯", "Show %1 signal lights", provider.rawValue))
                         .accessibilityAddTraits(model.displaySignalLightAgentScopes.contains { $0.matches(session: session) } ? [.isSelected] : [])
                     } else {
                         infoCard(title: model.activitySessionTitle(for: session),
@@ -2887,13 +2901,21 @@ private func floatingInfoColor(for signal: AgentSignal) -> Color {
     ASBTone.forDisplayState(signal.displayState).lamp
 }
 
-private enum FloatingSignalSoundCue {
+enum FloatingSignalSoundCue {
     case completion
     case waiting
 }
 
-private enum FloatingSignalSoundAsset {
+enum FloatingSignalSoundAsset {
     case resource(String)
+}
+
+@MainActor
+protocol FloatingSignalSoundPlaying: AnyObject {
+    func play(asset: FloatingSignalSoundAsset, cue: FloatingSignalSoundCue, level: FloatingSignalSoundLevel)
+    func preview(asset: FloatingSignalSoundAsset, cue: FloatingSignalSoundCue, level: FloatingSignalSoundLevel)
+    func stop(cue: FloatingSignalSoundCue, includingPreview: Bool)
+    func stopAll()
 }
 
 struct FloatingSignalSoundResourceResolver {
@@ -2969,9 +2991,10 @@ struct FloatingSignalSoundResourceResolver {
 }
 
 @MainActor
-private final class FloatingSignalSoundPlayer: NSObject, AVAudioPlayerDelegate {
+private final class FloatingSignalSoundPlayer: NSObject, AVAudioPlayerDelegate, FloatingSignalSoundPlaying {
     private var players: [UUID: AVAudioPlayer] = [:]
     private var previewToken: UUID?
+    private var previewCue: FloatingSignalSoundCue?
     private var activeToken: UUID?
     private var activeCue: FloatingSignalSoundCue?
     private let resourceResolver = FloatingSignalSoundResourceResolver()
@@ -2997,7 +3020,7 @@ private final class FloatingSignalSoundPlayer: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    func preview(asset: FloatingSignalSoundAsset, level: FloatingSignalSoundLevel) {
+    func preview(asset: FloatingSignalSoundAsset, cue: FloatingSignalSoundCue, level: FloatingSignalSoundLevel) {
         stopPlayback()
 
         do {
@@ -3008,6 +3031,7 @@ private final class FloatingSignalSoundPlayer: NSObject, AVAudioPlayerDelegate {
             let token = retain(player)
             let playerID = ObjectIdentifier(player)
             previewToken = token
+            previewCue = cue
             if !player.play() {
                 release(token, matching: playerID)
             }
@@ -3016,8 +3040,8 @@ private final class FloatingSignalSoundPlayer: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    func stop(cue: FloatingSignalSoundCue) {
-        guard activeCue == cue else {
+    func stop(cue: FloatingSignalSoundCue, includingPreview: Bool) {
+        guard activeCue == cue || (includingPreview && previewCue == cue) else {
             return
         }
 
@@ -3069,6 +3093,7 @@ private final class FloatingSignalSoundPlayer: NSObject, AVAudioPlayerDelegate {
         }
         if previewToken == token {
             previewToken = nil
+            previewCue = nil
         }
         if activeToken == token {
             activeToken = nil
@@ -3085,6 +3110,7 @@ private final class FloatingSignalSoundPlayer: NSObject, AVAudioPlayerDelegate {
         }
         players.removeAll()
         previewToken = nil
+        previewCue = nil
         activeToken = nil
         activeCue = nil
     }

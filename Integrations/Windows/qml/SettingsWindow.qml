@@ -11,7 +11,7 @@ Window {
         const list = [
             { id: "activity", icon: "activity", label: Theme.t("运行", "Activity") },
             { id: "usage", icon: "chart", label: Theme.t("用量", "Usage") },
-            { id: "light", icon: "bulb", label: Theme.t("灯效", "Light") },
+            { id: "light", icon: "bulb", label: Theme.t("灯效", "Effects") },
             { id: "connections", icon: "link", label: Theme.t("连接", "Connect") },
             { id: "general", icon: "gear", label: Theme.t("通用", "General") }
         ]
@@ -27,15 +27,19 @@ Window {
     color: Theme.windowBg
 
     function open(pageId) {
+        const wasShowingUsage = win.visible && page === "usage" && visibility !== Window.Minimized
         if (pageId && pageId.length > 0) page = pageId
         // show() leaves a minimized window minimized.
         if (visibility === Window.Minimized) showNormal()
         else show()
+        if (wasShowingUsage && page === "usage") App.checkLocalUsage()
         if (!(win.flags & Qt.WindowDoesNotAcceptFocus)) {
             raise()
             requestActivate()
         }
     }
+    readonly property bool showingUsage: visible && visibility !== Window.Minimized && page === "usage"
+    onShowingUsageChanged: if (showingUsage) App.checkLocalUsage()
     onVisibleChanged: if (visible) App.applyWindowFrame(win)
     // The theme preference and, while it follows the system, a Windows light/dark switch:
     // the title bar's dark mode is set through DWM, so it needs a new call.

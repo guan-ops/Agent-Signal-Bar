@@ -51,4 +51,25 @@ final class FloatingPopoverPlacementTests: XCTestCase {
             }
         }
     }
+
+    func testNarrowScreenPlacesPanelAboveOrBelowTheWholeLight() {
+        let portrait = NSRect(x: 0, y: -1024, width: 768, height: 1024)
+        let detail = NSSize(width: 302, height: 168)
+        for y in [-1005.0, -564.0, -123.0] {
+            let light = NSRect(x: 299.5, y: y, width: 169, height: 104)
+            for bottom in [true, false] {
+                let anchor = badge(in: light, left: true, bottom: bottom)
+                let frame = FloatingPopoverPlacement.frame(
+                    size: detail, anchor: anchor, avoiding: light, visibleFrame: portrait)
+                XCTAssertTrue(portrait.insetBy(dx: 8, dy: 8).contains(frame))
+                XCTAssertFalse(frame.intersects(light))
+                XCTAssertFalse(frame.intersects(anchor))
+                if y == -1005 || (y == -564 && !bottom) {
+                    XCTAssertEqual(frame.minY, light.maxY + FloatingPopoverPlacement.gap)
+                } else {
+                    XCTAssertEqual(frame.maxY, light.minY - FloatingPopoverPlacement.gap)
+                }
+            }
+        }
+    }
 }

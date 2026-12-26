@@ -20,8 +20,8 @@ SettingsPage {
         title: Theme.t("日志", "Logs")
         AsbRow {
             title: Theme.t("启用文件日志", "Enable file logging")
-            subtitle: Theme.t("将日志写入 " + App.debugLogPath + " 以进行调试。",
-                              "Writes logs to " + App.debugLogPath + " for debugging.")
+            subtitle: Theme.t("将日志写入 %1 以进行调试。", "Writes logs to %1 for debugging.")
+                .split("%1").join(App.debugLogPath || "")
             PrefSwitch { key: "fileLogging" }
         }
         AsbRow {
@@ -29,9 +29,9 @@ SettingsPage {
             Segmented {
                 key: "logLevel"
                 options: [
-                    { value: "error", label: "Error" },
-                    { value: "info", label: "Info" },
-                    { value: "verbose", label: "Verbose" }
+                    { value: "error", label: Theme.t("错误", "Error") },
+                    { value: "info", label: Theme.t("信息", "Info") },
+                    { value: "verbose", label: Theme.t("详细", "Verbose") }
                 ]
             }
         }

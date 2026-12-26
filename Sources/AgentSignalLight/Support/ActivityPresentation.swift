@@ -519,8 +519,8 @@ extension MenuBarStatusModel {
         case .ide:
             if let detail = ActivityPresentation.sourceDetail(for: session) {
                 return presenceOnly
-                    ? text("\(detail) 已检测到", "\(detail) detected")
-                    : text("\(detail) 运行中", "\(detail) running")
+                    ? formattedText("%1 已检测到", "%1 detected", detail)
+                    : formattedText("%1 运行中", "%1 running", detail)
             }
             return presenceOnly
                 ? text("IDE 已检测到", "IDE detected")

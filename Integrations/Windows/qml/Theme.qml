@@ -27,6 +27,9 @@ QtObject {
         const translated = translations[english]
         return translated === undefined ? english : translated
     }
+    function sessionCountText(count) {
+        return t("%1 个会话", count === 1 ? "%1 session" : "%1 sessions").replace("%1", String(count))
+    }
 
     // Typeface sizes (px == pt at 100 %).
     readonly property int valueSize: 22

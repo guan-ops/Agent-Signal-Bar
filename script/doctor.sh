@@ -28,6 +28,8 @@ DOCTOR_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-signal-doctor.XXXXXX")"
 DOCTOR_OUT="$DOCTOR_TMP_DIR/out"
 DOCTOR_ERR="$DOCTOR_TMP_DIR/err"
 trap 'rm -rf "$DOCTOR_TMP_DIR"' EXIT
+# Nest standalone mktemp calls and subprocess scratch files under this run's cleanup.
+export TMPDIR="$DOCTOR_TMP_DIR/"
 
 pass() {
   printf "[ok] %s\n" "$1"
@@ -673,20 +675,22 @@ fi
 
 check_codex_hooks_file() {
   local hooks_file="$1"
-  /usr/bin/python3 - "$hooks_file" "$ROOT_DIR/scripts/codex-signal-hook" <<'PY'
+  /usr/bin/python3 - "$hooks_file" "$ROOT_DIR/scripts/codex-signal-hook" "$ROOT_DIR/script/install_hooks.py" <<'PY'
 import json
+import runpy
+import shlex
 import sys
 from pathlib import Path
 
 data = json.loads(Path(sys.argv[1]).read_text())
 needle = sys.argv[2]
 events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop"]
+contains = runpy.run_path(sys.argv[3])["event_contains_command"]
 hooks = data.get("hooks", {})
 missing = []
 for event in events:
     blocks = hooks.get(event, [])
-    text = json.dumps(blocks, ensure_ascii=False)
-    if needle not in text:
+    if not contains(blocks, shlex.quote(needle) + " " + event):
         missing.append(event)
 if missing:
     raise SystemExit("missing events: " + ", ".join(missing))
@@ -755,8 +759,7 @@ if unsafe:
 missing = []
 for event in events:
     blocks = hooks.get(event, [])
-    text = json.dumps(blocks, ensure_ascii=False)
-    if needle not in text:
+    if not installer["event_contains_command"](blocks, installer["hook_command"](spec, event)):
         missing.append(event)
 if missing:
     raise SystemExit("missing events: " + ", ".join(missing))
