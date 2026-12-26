@@ -47,7 +47,13 @@
         <file alias="sounds/waiting-signal-nz.wav">resources/sounds/waiting-signal-nz.wav</file>
         <file alias="sounds/completion-ai-aurora.wav">../../Sources/AgentSignalLight/Resources/completion-ai-aurora.wav</file>
         <file alias="sounds/completion-ai-glow.wav">../../Sources/AgentSignalLight/Resources/completion-ai-glow.wav</file>
+        <file alias="sounds/completion-glass-bell.wav">../../Sources/AgentSignalLight/Resources/completion-glass-bell.wav</file>
+        <file alias="sounds/completion-marimba.wav">../../Sources/AgentSignalLight/Resources/completion-marimba.wav</file>
+        <file alias="sounds/completion-bubbles.wav">../../Sources/AgentSignalLight/Resources/completion-bubbles.wav</file>
         <file alias="sounds/waiting-ai-orbit.wav">../../Sources/AgentSignalLight/Resources/waiting-ai-orbit.wav</file>
         <file alias="sounds/waiting-ai-tick.wav">../../Sources/AgentSignalLight/Resources/waiting-ai-tick.wav</file>
+        <file alias="sounds/waiting-wood-block.wav">../../Sources/AgentSignalLight/Resources/waiting-wood-block.wav</file>
+        <file alias="sounds/waiting-droplet.wav">../../Sources/AgentSignalLight/Resources/waiting-droplet.wav</file>
+        <file alias="sounds/waiting-soft-tap.wav">../../Sources/AgentSignalLight/Resources/waiting-soft-tap.wav</file>
     </qresource>
 </RCC>

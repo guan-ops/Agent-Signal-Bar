@@ -920,20 +920,16 @@ final class MenuBarStatusModel: ObservableObject {
         if storedFloatingSignalLayoutValue != resolvedFloatingSignalLayout {
             userDefaults.set(resolvedFloatingSignalLayout.rawValue, forKey: "floatingSignalLayout")
         }
-        let resolvedFloatingSignalSoundEnabled = storedFloatingSignalSoundEnabled ?? true
-        isFloatingSignalSoundEnabled = resolvedFloatingSignalSoundEnabled
+        // Silence is the default. The master switch must not erase the selected cues.
+        isFloatingSignalSoundEnabled = storedFloatingSignalSoundEnabled ?? false
         let resolvedFloatingSignalCompletionSound =
             storedFloatingSignalCompletionSound.flatMap(FloatingSignalCompletionSound.init(rawValue:))
-            ?? ((storedFloatingSignalCompletionSoundEnabled ?? resolvedFloatingSignalSoundEnabled)
-                ? .newZealandCrossing
-                : .off)
+            ?? (storedFloatingSignalCompletionSoundEnabled == false ? .off : .newZealandCrossing)
         floatingSignalCompletionSound = resolvedFloatingSignalCompletionSound
         isFloatingSignalCompletionSoundEnabled = resolvedFloatingSignalCompletionSound.isEnabled
         let resolvedFloatingSignalWaitingSound =
             storedFloatingSignalWaitingSound.flatMap(FloatingSignalWaitingSound.init(rawValue:))
-            ?? ((storedFloatingSignalWaitingSoundEnabled ?? resolvedFloatingSignalSoundEnabled)
-                ? .newZealandCrossing
-                : .off)
+            ?? (storedFloatingSignalWaitingSoundEnabled == false ? .off : .newZealandCrossing)
         floatingSignalWaitingSound = resolvedFloatingSignalWaitingSound
         isFloatingSignalWaitingSoundEnabled = resolvedFloatingSignalWaitingSound.isEnabled
         floatingSignalSoundLevel =

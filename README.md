@@ -104,7 +104,9 @@ All account, activity, quota, and token values shown are synthetic. The demo ema
   </tr>
 </table>
 
-Both styles support horizontal and vertical layouts. You can also tune blink speed, breathing strength, per-state effects, color theme, and completion or warning sounds—including the bundled New Zealand crossing sounds.
+Both styles support horizontal and vertical layouts. You can also tune blink speed, breathing strength, per-state effects, and color theme.
+
+Sound alerts are off by default. In Settings, enable alerts to choose from six completion sounds and six green flash sounds, including the original New Zealand crossing recordings. You can disable either sound individually. Muting all alerts preserves your choices and volume.
 
 ## What you get
 

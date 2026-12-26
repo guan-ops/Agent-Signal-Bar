@@ -842,6 +842,12 @@ extension MenuBarStatusModel {
             return text("清亮", "Bright")
         case .aiGlow:
             return text("柔和", "Soft")
+        case .glassBell:
+            return text("玻璃铃", "Glass Bell")
+        case .marimba:
+            return text("木琴", "Marimba")
+        case .bubbles:
+            return text("气泡", "Bubbles")
         }
     }
 
@@ -855,6 +861,12 @@ extension MenuBarStatusModel {
             return text("短促", "Tick")
         case .aiOrbit:
             return text("圆润", "Round")
+        case .woodBlock:
+            return text("木击", "Wood Block")
+        case .droplet:
+            return text("水滴", "Droplet")
+        case .softTap:
+            return text("轻触", "Soft Tap")
         }
     }
 
@@ -1908,8 +1920,14 @@ private enum AppLocalization {
         "Bottom Left": localized(zhHant: "左下", ja: "左下", ko: "왼쪽 아래", es: "Abajo a la izquierda", fr: "En bas à gauche", de: "Unten links", pt: "Inferior esquerdo"),
         "Loud": localized(zhHant: "響亮", ja: "大きめ", ko: "크게", es: "Fuerte", fr: "Fort", de: "Laut", pt: "Alto"),
         "Bright": localized(zhHant: "清亮", ja: "明るい音", ko: "맑게", es: "Brillante", fr: "Clair", de: "Hell", pt: "Brilhante"),
+        "Glass Bell": localized(zhHant: "玻璃鈴", ja: "ガラスのベル", ko: "유리 종", es: "Campana de cristal", fr: "Cloche de verre", de: "Glasglöckchen", pt: "Sino de vidro"),
+        "Marimba": localized(zhHant: "木琴", ja: "マリンバ", ko: "마림바", es: "Marimba", fr: "Marimba", de: "Marimba", pt: "Marimba"),
+        "Bubbles": localized(zhHant: "氣泡", ja: "泡", ko: "거품", es: "Burbujas", fr: "Bulles", de: "Blasen", pt: "Bolhas"),
         "Tick": localized(zhHant: "短促", ja: "短い音", ko: "짧게", es: "Tic", fr: "Tic", de: "Tick", pt: "Tique"),
         "Round": localized(zhHant: "圓潤", ja: "まろやか", ko: "부드럽게", es: "Redondo", fr: "Rond", de: "Rund", pt: "Encorpado"),
+        "Wood Block": localized(zhHant: "木擊", ja: "ウッドブロック", ko: "우드블록", es: "Caja china", fr: "Bloc de bois", de: "Holzblock", pt: "Bloco de madeira"),
+        "Droplet": localized(zhHant: "水滴", ja: "しずく", ko: "물방울", es: "Gota", fr: "Goutte", de: "Wassertropfen", pt: "Gota"),
+        "Soft Tap": localized(zhHant: "輕觸", ja: "軽いタップ", ko: "가벼운 탭", es: "Toque suave", fr: "Toc léger", de: "Leises Tippen", pt: "Toque suave"),
         "Single Lamp": localized(zhHant: "單燈", ja: "1灯", ko: "단일 램프", es: "Una luz", fr: "Un feu", de: "Ein Licht", pt: "Uma luz"),
         "Slow flash": localized(zhHant: "慢閃", ja: "ゆっくり点滅", ko: "느린 깜박임", es: "Parpadeo lento", fr: "Clignotement lent", de: "Langsam blinken", pt: "Piscar lento"),
         "Steady": localized(zhHant: "恆亮", ja: "常時点灯", ko: "계속 켜짐", es: "Luz fija", fr: "Fixe", de: "Dauerlicht", pt: "Luz fixa"),

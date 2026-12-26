@@ -101,7 +101,7 @@ const QVariantMap &defaultPrefs() {
         {"thinkingEffect", "green_fast_flash"}, {"workingEffect", "green_slow_flash"},
         {"needsReviewEffect", "slow_flash"}, {"permissionEffect", "slow_flash"},
         {"blockedEffect", "fast_flash"}, {"doneEffect", "green_steady"},
-        {"newZealandMode", false}, {"soundEnabled", true}, {"completionSound", "new_zealand"},
+        {"newZealandMode", false}, {"soundEnabled", false}, {"completionSound", "new_zealand"},
         {"waitingSound", "new_zealand"}, {"soundLevel", "standard"},
         // Sparkle's own defaults keys. Automatic checks stay off until the user answers the prompt on
         // the second launch (or turns them on in About).
@@ -114,10 +114,22 @@ const QVariantMap &defaultPrefs() {
 }
 
 QString soundFileFor(const QString &kind, const QString &sound) {
-    if (sound == "off") return {};
-    if (sound == "new_zealand") return kind == "completion" ? "completion-signal-nz.wav" : "waiting-signal-nz.wav";
-    if (kind == "completion") return sound == "ai_glow" ? "completion-ai-glow.wav" : "completion-ai-aurora.wav";
-    return sound == "ai_orbit" ? "waiting-ai-orbit.wav" : "waiting-ai-tick.wav";
+    if (kind == "completion") {
+        if (sound == "new_zealand") return "completion-signal-nz.wav";
+        if (sound == "ai_aurora") return "completion-ai-aurora.wav";
+        if (sound == "ai_glow") return "completion-ai-glow.wav";
+        if (sound == "glass_bell") return "completion-glass-bell.wav";
+        if (sound == "marimba") return "completion-marimba.wav";
+        if (sound == "bubbles") return "completion-bubbles.wav";
+    } else if (kind == "waiting") {
+        if (sound == "new_zealand") return "waiting-signal-nz.wav";
+        if (sound == "ai_tick") return "waiting-ai-tick.wav";
+        if (sound == "ai_orbit") return "waiting-ai-orbit.wav";
+        if (sound == "wood_block") return "waiting-wood-block.wav";
+        if (sound == "droplet") return "waiting-droplet.wav";
+        if (sound == "soft_tap") return "waiting-soft-tap.wav";
+    }
+    return {}; // "off" or an unknown selection
 }
 
 
@@ -1525,11 +1537,13 @@ void AppController::copyText(const QString &text) const { QGuiApplication::clipb
 void AppController::openUrl(const QString &url) const { QDesktopServices::openUrl(QUrl(url)); }
 
 void AppController::previewSound(const QString &kind, const QString &sound) const {
-    // Previews play whatever the sound switches say, at the chosen volume (macOS preview()).
+    if (m_prefs->value(kind + "Sound").toString() == "off") return;
     playSound(kind, sound, QString());
 }
 
 void AppController::playSound(const QString &kind, const QString &sound, const QString &cue) const {
+    // Apply the master switch to previews as well as automatic alerts.
+    if (!m_prefs->value("soundEnabled").toBool() || !m_captureDir.isEmpty()) return;
     const QString name = soundFileFor(kind, sound);
     if (name.isEmpty()) return;
     QFile file(":/sounds/" + name);
@@ -1555,7 +1569,8 @@ void AppController::playSound(const QString &kind, const QString &sound, const Q
 }
 
 void AppController::stopCue(const QString &cue) const {
-    if (cue.isEmpty() || m_activeCue != cue) return; // a preview or the other cue keeps playing
+    // An empty cue means the master switch was turned off, including any preview.
+    if (!cue.isEmpty() && m_activeCue != cue) return;
 #ifdef Q_OS_WIN
     PlaySoundW(nullptr, nullptr, 0);
 #endif
@@ -1570,7 +1585,7 @@ void AppController::evaluateSounds() {
     const QString signal = signalName();
     const asb::DisplayState state = asb::displayState(signal);
     if (!enabled) {
-        m_soundPrimed = true;
+        m_soundPrimed = false;
         m_lastSoundSignature.clear();
         m_greenWasLit = false;
         stopCue("completion");
@@ -1582,6 +1597,7 @@ void AppController::evaluateSounds() {
     // session count as on macOS; the state found at start does not chime.
     const QString completion = m_prefs->value("completionSound").toString();
     if (completion == "off") {
+        m_soundPrimed = false;
         stopCue("completion");
     } else if (state != asb::DisplayState::Completed) {
         m_soundPrimed = true;
@@ -1700,6 +1716,11 @@ void AppController::onPrefChanged(const QString &key, const QVariant &value) {
     } else if (key == "lightAgentMode" || key == "showOtherAgentsWhenIdle") {
         if (key == "lightAgentMode") m_lightSelector.reset(); // a new choice drops the sticky agents
         rebuildActivity();
+    } else if (key == "soundEnabled" && !value.toBool()) {
+        stopCue(QString());
+        m_soundPrimed = false; // Re-enabling must not replay a completion from the muted period.
+        m_lastSoundSignature.clear();
+        m_greenWasLit = false;
     } else if (key == "newZealandMode" && value.toBool()) {
         // Like setNewZealandTrafficLightModeEnabled: NZ mode also switches both sounds.
         m_prefs->insert("completionSound", "new_zealand");

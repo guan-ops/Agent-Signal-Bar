@@ -622,7 +622,9 @@ struct DebugWindowView: View {
         inlineDropdown(
             id: .completionSound,
             title: model.displayName(for: model.floatingSignalCompletionSound),
-            width: settingsPickerWidth
+            width: settingsPickerWidth,
+            opensUpward: true,
+            optionsHeight: dropdownOptionsHeight(optionCount: FloatingSignalCompletionSound.allCases.count)
         ) {
             dropdownOptions(width: settingsPickerWidth) {
                 ForEach(FloatingSignalCompletionSound.allCases, id: \.self) { sound in

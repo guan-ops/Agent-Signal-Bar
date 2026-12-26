@@ -143,6 +143,9 @@ enum FloatingSignalCompletionSound: String, CaseIterable, Hashable {
     case newZealandCrossing
     case aiAurora
     case aiGlow
+    case glassBell
+    case marimba
+    case bubbles
 
     var isEnabled: Bool {
         self != .off
@@ -158,6 +161,12 @@ enum FloatingSignalCompletionSound: String, CaseIterable, Hashable {
             return "completion-ai-aurora"
         case .aiGlow:
             return "completion-ai-glow"
+        case .glassBell:
+            return "completion-glass-bell"
+        case .marimba:
+            return "completion-marimba"
+        case .bubbles:
+            return "completion-bubbles"
         }
     }
 }
@@ -167,6 +176,9 @@ enum FloatingSignalWaitingSound: String, CaseIterable, Hashable {
     case newZealandCrossing
     case aiTick
     case aiOrbit
+    case woodBlock
+    case droplet
+    case softTap
 
     var isEnabled: Bool {
         self != .off
@@ -182,6 +194,12 @@ enum FloatingSignalWaitingSound: String, CaseIterable, Hashable {
             return "waiting-ai-tick"
         case .aiOrbit:
             return "waiting-ai-orbit"
+        case .woodBlock:
+            return "waiting-wood-block"
+        case .droplet:
+            return "waiting-droplet"
+        case .softTap:
+            return "waiting-soft-tap"
         }
     }
 }

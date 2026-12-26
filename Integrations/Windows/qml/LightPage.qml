@@ -34,13 +34,19 @@ SettingsPage {
         { value: "off", label: Theme.t("关闭", "Off") },
         { value: "new_zealand", label: Theme.t("新西兰", "New Zealand") },
         { value: "ai_aurora", label: Theme.t("清亮", "Bright") },
-        { value: "ai_glow", label: Theme.t("柔和", "Soft") }
+        { value: "ai_glow", label: Theme.t("柔和", "Soft") },
+        { value: "glass_bell", label: Theme.t("玻璃铃", "Glass Bell") },
+        { value: "marimba", label: Theme.t("木琴", "Marimba") },
+        { value: "bubbles", label: Theme.t("气泡", "Bubbles") }
     ]
     readonly property var waitingSounds: [
         { value: "off", label: Theme.t("关闭", "Off") },
         { value: "new_zealand", label: Theme.t("新西兰", "New Zealand") },
         { value: "ai_tick", label: Theme.t("短促", "Tick") },
-        { value: "ai_orbit", label: Theme.t("圆润", "Round") }
+        { value: "ai_orbit", label: Theme.t("圆润", "Round") },
+        { value: "wood_block", label: Theme.t("木击", "Wood Block") },
+        { value: "droplet", label: Theme.t("水滴", "Droplet") },
+        { value: "soft_tap", label: Theme.t("轻触", "Soft Tap") }
     ]
     readonly property var layouts: [
         { value: "horizontal", label: Theme.t("横向", "Horizontal") },
@@ -168,6 +174,7 @@ SettingsPage {
                 AsbButton {
                     icon: "speaker"
                     text: Theme.t("试听", "Preview")
+                    enabled: App.prefs.soundEnabled && App.prefs.completionSound !== "off"
                     onClicked: App.previewSound("completion", App.prefs.completionSound)
                 }
             }
@@ -180,6 +187,7 @@ SettingsPage {
                 AsbButton {
                     icon: "speaker"
                     text: Theme.t("试听", "Preview")
+                    enabled: App.prefs.soundEnabled && App.prefs.waitingSound !== "off"
                     onClicked: App.previewSound("waiting", App.prefs.waitingSound)
                 }
             }

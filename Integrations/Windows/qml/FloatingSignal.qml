@@ -380,10 +380,12 @@ Window {
         }
         LampMenuItem {
             text: Theme.t("试听完成音", "Preview Completion Sound")
+            enabled: App.prefs.soundEnabled && App.prefs.completionSound !== "off"
             onTriggered: App.previewSound("completion", App.prefs.completionSound)
         }
         LampMenuItem {
             text: Theme.t("试听闪烁音", "Preview Flash Sound")
+            enabled: App.prefs.soundEnabled && App.prefs.waitingSound !== "off"
             onTriggered: App.previewSound("waiting", App.prefs.waitingSound)
         }
     }

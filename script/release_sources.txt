@@ -14,10 +14,16 @@ Sources/AgentSignalLight/App/PlaceholderSettingsWindowGuard.swift
 Sources/AgentSignalLight/Resources/ClaudeSupport-LICENSE.txt
 Sources/AgentSignalLight/Resources/completion-ai-aurora.wav
 Sources/AgentSignalLight/Resources/completion-ai-glow.wav
+Sources/AgentSignalLight/Resources/completion-bubbles.wav
+Sources/AgentSignalLight/Resources/completion-glass-bell.wav
+Sources/AgentSignalLight/Resources/completion-marimba.wav
 Sources/AgentSignalLight/Resources/completion-signal-nz.m4a
 Sources/AgentSignalLight/Resources/waiting-ai-orbit.wav
 Sources/AgentSignalLight/Resources/waiting-ai-tick.wav
+Sources/AgentSignalLight/Resources/waiting-droplet.wav
 Sources/AgentSignalLight/Resources/waiting-signal-nz.m4a
+Sources/AgentSignalLight/Resources/waiting-soft-tap.wav
+Sources/AgentSignalLight/Resources/waiting-wood-block.wav
 Sources/AgentSignalLight/Services/AgentSignalCostUsage/AgentSignalCostUsageShims.swift
 Sources/AgentSignalLight/Services/AgentSignalCostUsage/CostUsageCache.swift
 Sources/AgentSignalLight/Services/AgentSignalCostUsage/CostUsageJsonl.swift
