@@ -265,6 +265,7 @@ docs/releases/v1.6.2.md
 docs/releases/v1.7.0.md
 docs/releases/v1.7.1.md
 docs/releases/v1.8.0.md
+docs/releases/v1.8.1.md
 script/build_and_run.sh
 script/bump_version.sh
 script/check_release_tag.sh

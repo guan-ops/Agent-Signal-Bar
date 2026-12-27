@@ -4,6 +4,7 @@ Detailed bilingual release notes live in `docs/releases/` and are used as the Gi
 
 | Version | Date | Notes |
 | --- | --- | --- |
+| 1.8.1 | 2026-12-27 | [English + 简体中文](docs/releases/v1.8.1.md) |
 | 1.8.0 | 2026-12-13 | [English + 简体中文](docs/releases/v1.8.0.md) |
 | 1.7.1 | 2026-12-02 | [English + 简体中文](docs/releases/v1.7.1.md) |
 | 1.7.0 | 2026-11-28 | [English + 简体中文](docs/releases/v1.7.0.md) |
