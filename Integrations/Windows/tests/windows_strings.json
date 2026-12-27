@@ -1,0 +1,1435 @@
+{
+  "Open Agent Signal Bar when you sign in to Windows": {
+    "zh-Hant": "登入 Windows 後自動開啟 Agent Signal Bar",
+    "ja": "Windows へのサインイン時に Agent Signal Bar を開きます",
+    "ko": "Windows에 로그인하면 Agent Signal Bar를 자동으로 엽니다",
+    "es": "Abrir Agent Signal Bar al iniciar sesión en Windows",
+    "fr": "Ouvrir Agent Signal Bar à la connexion à Windows",
+    "de": "Agent Signal Bar bei der Anmeldung an Windows öffnen",
+    "pt": "Abrir o Agent Signal Bar ao entrar no Windows"
+  },
+  "Adds a Debug page to the sidebar.": {
+    "zh-Hant": "在側邊欄中加入偵錯頁面。",
+    "ja": "サイドバーにデバッグページを追加します。",
+    "ko": "사이드바에 디버그 페이지를 추가합니다.",
+    "es": "Añade la página de depuración a la barra lateral.",
+    "fr": "Ajoute une page de débogage à la barre latérale.",
+    "de": "Fügt der Seitenleiste eine Debug-Seite hinzu.",
+    "pt": "Adiciona uma página de depuração à barra lateral."
+  },
+  "Adds %1 to the user PATH so new terminals can run agent-signal.": {
+    "zh-Hant": "將 %1 加入使用者的 PATH，即可在新開啟的終端機執行 agent-signal。",
+    "ja": "ユーザーの PATH に %1 を追加します。新しいターミナルで agent-signal を実行できます。",
+    "ko": "사용자 PATH에 %1을 추가합니다. 새 터미널에서 agent-signal을 실행할 수 있습니다.",
+    "es": "Añade %1 al PATH del usuario para ejecutar agent-signal en nuevas terminales.",
+    "fr": "Ajoute %1 au PATH utilisateur pour exécuter agent-signal dans de nouveaux terminaux.",
+    "de": "Fügt %1 zum Benutzer-PATH hinzu. Neue Terminals können dann agent-signal ausführen.",
+    "pt": "Adiciona %1 ao PATH do usuário para executar agent-signal em novos terminais."
+  },
+  "On PATH": {
+    "zh-Hant": "已加入 PATH",
+    "ja": "PATH に登録済み",
+    "ko": "PATH에 등록됨",
+    "es": "En PATH",
+    "fr": "Dans le PATH",
+    "de": "Im PATH",
+    "pt": "No PATH"
+  },
+  "Remove from PATH": {
+    "zh-Hant": "從 PATH 移除",
+    "ja": "PATH から削除",
+    "ko": "PATH에서 제거",
+    "es": "Quitar de PATH",
+    "fr": "Retirer du PATH",
+    "de": "Aus PATH entfernen",
+    "pt": "Remover do PATH"
+  },
+  "agent-signal.exe not found.": {
+    "zh-Hant": "找不到 agent-signal.exe。",
+    "ja": "agent-signal.exe が見つかりません。",
+    "ko": "agent-signal.exe를 찾을 수 없습니다.",
+    "es": "No se encuentra agent-signal.exe.",
+    "fr": "Impossible de trouver agent-signal.exe.",
+    "de": "agent-signal.exe wurde nicht gefunden.",
+    "pt": "Não foi possível encontrar agent-signal.exe."
+  },
+  "Running from a temporary folder; install the app first.": {
+    "zh-Hant": "目前從暫存資料夾執行，請先安裝應用程式。",
+    "ja": "一時フォルダーから実行しています。先にアプリをインストールしてください。",
+    "ko": "임시 폴더에서 실행 중입니다. 앱을 먼저 설치하세요.",
+    "es": "La aplicación se ejecuta desde una carpeta temporal. Instálala primero.",
+    "fr": "L’application s’exécute depuis un dossier temporaire. Installez-la d’abord.",
+    "de": "Die App läuft in einem temporären Ordner. Bitte zuerst installieren.",
+    "pt": "O aplicativo está em uma pasta temporária. Instale-o primeiro."
+  },
+  "Cannot read the user PATH.": {
+    "zh-Hant": "無法讀取使用者的 PATH。",
+    "ja": "ユーザーの PATH を読み取れません。",
+    "ko": "사용자 PATH를 읽을 수 없습니다.",
+    "es": "No se puede leer el PATH del usuario.",
+    "fr": "Impossible de lire le PATH utilisateur.",
+    "de": "Der Benutzer-PATH ist nicht lesbar.",
+    "pt": "Não foi possível ler o PATH do usuário."
+  },
+  "Already on PATH: %1": {
+    "zh-Hant": "已在 PATH 中：%1",
+    "ja": "PATH に登録済み：%1",
+    "ko": "PATH에 이미 등록됨: %1",
+    "es": "Ya está en PATH: %1",
+    "fr": "Déjà dans le PATH : %1",
+    "de": "Bereits im PATH: %1",
+    "pt": "Já está no PATH: %1"
+  },
+  "Install failed: %1": {
+    "zh-Hant": "安裝失敗：%1",
+    "ja": "インストールに失敗しました：%1",
+    "ko": "설치 실패: %1",
+    "es": "Error al instalar: %1",
+    "fr": "Échec de l’installation : %1",
+    "de": "Installation fehlgeschlagen: %1",
+    "pt": "Falha na instalação: %1"
+  },
+  "Added to PATH: %1. New terminals can run agent-signal.": {
+    "zh-Hant": "已將 %1 加入 PATH。新開啟的終端機可以執行 agent-signal。",
+    "ja": "%1 を PATH に追加しました。新しいターミナルで agent-signal を実行できます。",
+    "ko": "%1을 PATH에 추가했습니다. 새 터미널에서 agent-signal을 실행할 수 있습니다.",
+    "es": "Se añadió %1 al PATH. Las nuevas terminales pueden ejecutar agent-signal.",
+    "fr": "%1 a été ajouté au PATH. Les nouveaux terminaux peuvent exécuter agent-signal.",
+    "de": "%1 wurde zum PATH hinzugefügt. Neue Terminals können agent-signal ausführen.",
+    "pt": "%1 foi adicionado ao PATH. Novos terminais podem executar agent-signal."
+  },
+  "This folder is not on the user PATH.": {
+    "zh-Hant": "使用者的 PATH 中沒有這個資料夾。",
+    "ja": "このフォルダーはユーザーの PATH にありません。",
+    "ko": "사용자 PATH에 이 폴더가 없습니다.",
+    "es": "Esta carpeta no está en el PATH del usuario.",
+    "fr": "Ce dossier ne figure pas dans le PATH utilisateur.",
+    "de": "Dieser Ordner steht nicht im Benutzer-PATH.",
+    "pt": "Esta pasta não está no PATH do usuário."
+  },
+  "Remove failed: %1": {
+    "zh-Hant": "移除失敗：%1",
+    "ja": "削除に失敗しました：%1",
+    "ko": "제거 실패: %1",
+    "es": "Error al quitar: %1",
+    "fr": "Échec du retrait : %1",
+    "de": "Entfernen fehlgeschlagen: %1",
+    "pt": "Falha na remoção: %1"
+  },
+  "Removed from PATH.": {
+    "zh-Hant": "已從 PATH 移除。",
+    "ja": "PATH から削除しました。",
+    "ko": "PATH에서 제거했습니다.",
+    "es": "Se quitó de PATH.",
+    "fr": "Retiré du PATH.",
+    "de": "Aus PATH entfernt.",
+    "pt": "Removido do PATH."
+  },
+  "Following %1": {
+    "zh-Hant": "自動跟隨 · %1",
+    "ja": "自動追従 · %1",
+    "ko": "자동 추적 · %1",
+    "es": "Seguimiento automático · %1",
+    "fr": "Suivi automatique · %1",
+    "de": "Automatisch folgen · %1",
+    "pt": "Seguir automaticamente · %1"
+  },
+  "Showing %1": {
+    "zh-Hant": "暫時顯示 %1",
+    "ja": "%1 を一時表示",
+    "ko": "%1 임시 표시",
+    "es": "Se muestra temporalmente %1",
+    "fr": "Affichage temporaire de %1",
+    "de": "Vorübergehend angezeigt · %1",
+    "pt": "Exibição temporária de %1"
+  },
+  "%1 selected": {
+    "zh-Hant": "已選 %1 個",
+    "ja": "%1 件を選択中",
+    "ko": "%1개 선택됨",
+    "es": "Selección · %1",
+    "fr": "Sélection · %1",
+    "de": "%1 ausgewählt",
+    "pt": "Seleção · %1"
+  },
+  "%1 detected": {
+    "zh-Hant": "已偵測到 %1",
+    "ja": "%1 を検出",
+    "ko": "%1 감지됨",
+    "es": "Se detectó %1",
+    "fr": "%1 détecté",
+    "de": "%1 erkannt",
+    "pt": "%1 detectado"
+  },
+  "%1 running": {
+    "zh-Hant": "%1 執行中",
+    "ja": "%1 実行中",
+    "ko": "%1 실행 중",
+    "es": "%1 en ejecución",
+    "fr": "%1 en cours",
+    "de": "%1 läuft",
+    "pt": "%1 em execução"
+  },
+  "Checking…": "Checking...",
+  "No agent is working": "No running agents",
+  "Account added.": {
+    "zh-Hant": "已加入帳號。",
+    "ja": "アカウントを追加しました。",
+    "ko": "계정을 추가했습니다.",
+    "es": "Cuenta añadida.",
+    "fr": "Compte ajouté.",
+    "de": "Konto hinzugefügt.",
+    "pt": "Conta adicionada."
+  },
+  "Sign-in page opened; the account is added when you finish.": {
+    "zh-Hant": "已開啟登入頁面，登入後會自動加入帳號。",
+    "ja": "ログインページが開きました。ログイン後にアカウントが追加されます。",
+    "ko": "로그인 페이지가 열렸습니다. 로그인을 마치면 계정이 추가됩니다.",
+    "es": "Se abrió la página de inicio de sesión. La cuenta se añadirá al terminar.",
+    "fr": "La page de connexion est ouverte. Une fois la connexion établie, le compte sera ajouté.",
+    "de": "Die Anmeldeseite ist geöffnet. Nach der Anmeldung wird das Konto hinzugefügt.",
+    "pt": "A página de login foi aberta. A conta será adicionada após o login."
+  },
+  "Sign-in did not finish.": {
+    "zh-Hant": "登入尚未完成。",
+    "ja": "ログインが完了しませんでした。",
+    "ko": "로그인이 완료되지 않았습니다.",
+    "es": "No se completó el inicio de sesión.",
+    "fr": "Connexion non terminée.",
+    "de": "Anmeldung nicht abgeschlossen.",
+    "pt": "O login não foi concluído."
+  },
+  "Current account saved.": {
+    "zh-Hant": "已儲存目前的帳號。",
+    "ja": "現在のアカウントを保存しました。",
+    "ko": "현재 계정을 저장했습니다.",
+    "es": "Se guardó la cuenta actual.",
+    "fr": "Compte actuel enregistré.",
+    "de": "Aktuelles Konto gespeichert.",
+    "pt": "Conta atual salva."
+  },
+  "Codex CLI not found. Install it (npm i -g @openai/codex), or sign in with Codex and click Save Current.": {
+    "zh-Hant": "找不到 Codex CLI。請先安裝 (npm i -g @openai/codex)，或在 Codex 登入後儲存目前的帳號。",
+    "ja": "Codex CLI が見つかりません。インストールするか (npm i -g @openai/codex)、Codex にログインして現在のアカウントを保存してください。",
+    "ko": "Codex CLI를 찾을 수 없습니다. 설치하거나(npm i -g @openai/codex) Codex에 로그인한 후 현재 계정을 저장하세요.",
+    "es": "No se encuentra Codex CLI. Instálalo (npm i -g @openai/codex) o inicia sesión en Codex y guarda la cuenta actual.",
+    "fr": "Codex CLI est introuvable. Installez-le (npm i -g @openai/codex) ou connectez-vous à Codex et enregistrez le compte actuel.",
+    "de": "Codex CLI wurde nicht gefunden. Installieren Sie es (npm i -g @openai/codex) oder melden Sie sich bei Codex an und speichern Sie das aktuelle Konto.",
+    "pt": "Codex CLI não encontrado. Instale-o (npm i -g @openai/codex) ou entre no Codex e salve a conta atual."
+  },
+  "When the selected agent is idle, the light shows another working agent": {
+    "zh-Hant": "所選 Agent 閒置時，信號燈會暫時顯示其他執行中的 Agent",
+    "ja": "選択したエージェントが待機中のときは、実行中の別のエージェントの状態を一時的に表示します。",
+    "ko": "선택한 에이전트가 대기 중이면 신호등에 실행 중인 다른 에이전트의 상태가 잠시 표시됩니다.",
+    "es": "Si el agente elegido está inactivo, el semáforo muestra temporalmente otro agente activo.",
+    "fr": "Si l’agent sélectionné est inactif, le feu indique temporairement l’état d’un autre agent actif.",
+    "de": "Wenn der gewählte Agent inaktiv ist, zeigt die Ampel vorübergehend einen anderen aktiven Agenten an.",
+    "pt": "Se o agente selecionado estiver ocioso, o sinal mostrará temporariamente outro agente ativo."
+  },
+  "Idle agents do not light the tray or the floating signal.": {
+    "zh-Hant": "閒置的 Agent 不會點亮系統匣或懸浮燈。",
+    "ja": "待機中のエージェントはトレイやフローティングライトを点灯させません。",
+    "ko": "대기 중인 에이전트는 트레이나 플로팅 신호등을 켜지 않습니다.",
+    "es": "Los agentes inactivos no encienden el semáforo de la bandeja ni el flotante.",
+    "fr": "Les agents inactifs n’allument ni le feu de la zone de notification ni le feu flottant.",
+    "de": "Inaktive Agenten schalten weder die Ampel im Infobereich noch die schwebende Ampel ein.",
+    "pt": "Agentes ociosos não acendem o sinal da bandeja nem o sinal flutuante."
+  },
+  "Show tray signal": {
+    "zh-Hant": "在系統匣顯示信號燈",
+    "ja": "トレイにライトを表示",
+    "ko": "트레이에 신호등 표시",
+    "es": "Mostrar el semáforo en la bandeja",
+    "fr": "Afficher le feu dans la zone de notification",
+    "de": "Ampel im Infobereich anzeigen",
+    "pt": "Mostrar sinal na bandeja"
+  },
+  "A draggable, resizable signal light on the desktop": {
+    "zh-Hant": "可在桌面上拖曳懸浮燈並調整大小",
+    "ja": "デスクトップ上でライトをドラッグして移動し、サイズも変更できます。",
+    "ko": "바탕 화면에서 신호등을 끌어 옮기고 크기를 조절할 수 있습니다.",
+    "es": "Puedes arrastrar el semáforo por el escritorio y cambiar su tamaño.",
+    "fr": "Vous pouvez déplacer le feu sur le bureau et le redimensionner.",
+    "de": "Die Ampel lässt sich auf dem Desktop verschieben und in der Größe ändern.",
+    "pt": "Arraste o sinal pela área de trabalho e ajuste o tamanho."
+  },
+  "Tray": {
+    "zh-Hant": "系統匣",
+    "ja": "システムトレイ",
+    "ko": "시스템 트레이",
+    "es": "Bandeja del sistema",
+    "fr": "Zone de notification",
+    "de": "Infobereich",
+    "pt": "Bandeja do sistema"
+  },
+  "Tray presentation": {
+    "zh-Hant": "點選圖示時顯示",
+    "ja": "クリック時の表示",
+    "ko": "아이콘 클릭 시 표시",
+    "es": "Vista al hacer clic",
+    "fr": "Affichage au clic",
+    "de": "Ansicht beim Klicken",
+    "pt": "Exibição ao clicar"
+  },
+  "Tray style": {
+    "zh-Hant": "圖示樣式",
+    "ja": "アイコンのスタイル",
+    "ko": "아이콘 스타일",
+    "es": "Estilo del icono",
+    "fr": "Style de l’icône",
+    "de": "Symbolstil",
+    "pt": "Estilo do ícone"
+  },
+  "Single": {
+    "zh-Hant": "單燈",
+    "ja": "1灯",
+    "ko": "단일 램프",
+    "es": "Una luz",
+    "fr": "Un feu",
+    "de": "Ein Licht",
+    "pt": "Uma luz"
+  },
+  "Tray layout": {
+    "zh-Hant": "圖示方向",
+    "ja": "アイコンの向き",
+    "ko": "아이콘 방향",
+    "es": "Orientación del icono",
+    "fr": "Orientation de l’icône",
+    "de": "Symbolausrichtung",
+    "pt": "Orientação do ícone"
+  },
+  "Turn on Agent Signal Bar in Settings → Personalization → Taskbar → Other system tray icons to keep the light on the taskbar.": {
+    "zh-Hant": "前往「設定 → 個人化 → 工作列 → 其他系統匣圖示」，開啟 Agent Signal Bar，讓信號燈常駐工作列。",
+    "ja": "タスクバーにライトを常に表示するには、「設定 → 個人用設定 → タスク バー → その他のシステム トレイ アイコン」で Agent Signal Bar をオンにします。",
+    "ko": "작업 표시줄에 신호등을 항상 표시하려면 설정 → 개인 설정 → 작업 표시줄 → 기타 시스템 트레이 아이콘에서 Agent Signal Bar를 켜세요.",
+    "es": "Para mantener el semáforo en la barra de tareas, activa Agent Signal Bar en Configuración → Personalización → Barra de tareas → Otros iconos de la bandeja del sistema.",
+    "fr": "Pour garder le feu visible dans la barre des tâches, activez Agent Signal Bar dans Paramètres → Personnalisation → Barre des tâches → Autres icônes de la barre d’état système.",
+    "de": "Damit die Ampel in der Taskleiste sichtbar bleibt, aktivieren Sie Agent Signal Bar unter Einstellungen → Personalisierung → Taskleiste → Andere Taskleistensymbole.",
+    "pt": "Para manter o sinal na barra de tarefas, ative Agent Signal Bar em Configurações → Personalização → Barra de tarefas → Outros ícones da bandeja do sistema."
+  },
+  "Running count": {
+    "zh-Hant": "執行中的 Agent 數",
+    "ja": "実行中のエージェント数",
+    "ko": "실행 중인 에이전트 수",
+    "es": "N.º de agentes activos",
+    "fr": "Nombre d’agents actifs",
+    "de": "Anzahl aktiver Agenten",
+    "pt": "Nº de agentes ativos"
+  },
+  "Shows how many agents are running; click to see them.": {
+    "zh-Hant": "顯示執行中的 Agent 數量，點一下即可查看清單。",
+    "ja": "実行中のエージェント数を表示します。クリックすると一覧が開きます。",
+    "ko": "실행 중인 에이전트 수를 표시합니다. 클릭하면 목록이 열립니다.",
+    "es": "Muestra cuántos agentes están activos. Haz clic para ver la lista.",
+    "fr": "Affiche le nombre d’agents actifs. Cliquez pour voir la liste.",
+    "de": "Zeigt die Anzahl aktiver Agenten an. Ein Klick öffnet die Liste.",
+    "pt": "Mostra quantos agentes estão ativos. Clique para ver a lista."
+  },
+  "State, hook check, log and settings in a zip, no chat content": {
+    "zh-Hant": "將狀態、Hook 檢查結果、記錄和設定匯出為 ZIP，不含聊天內容。",
+    "ja": "状態、フックの確認結果、ログ、設定を ZIP にまとめます。チャット内容は含みません。",
+    "ko": "상태, 훅 확인 결과, 로그와 설정을 ZIP으로 묶습니다. 채팅 내용은 제외됩니다.",
+    "es": "Incluye el estado, la comprobación de hooks, el registro y los ajustes en un ZIP, sin el contenido de los chats.",
+    "fr": "Le ZIP contient l’état, les résultats du contrôle des hooks, le journal et les réglages, sans le contenu des conversations.",
+    "de": "Die ZIP-Datei enthält Status, Ergebnisse der Hook-Prüfung, Protokoll und Einstellungen. Chatinhalte sind ausgeschlossen.",
+    "pt": "O ZIP inclui o estado, o resultado da verificação dos hooks, o log e as configurações, sem o conteúdo das conversas."
+  },
+  "Export…": {
+    "zh-Hant": "匯出…",
+    "ja": "書き出し…",
+    "ko": "내보내기…",
+    "es": "Exportar…",
+    "fr": "Exporter…",
+    "de": "Exportieren…",
+    "pt": "Exportar…"
+  },
+  "Data directory": {
+    "zh-Hant": "資料目錄",
+    "ja": "データフォルダー",
+    "ko": "데이터 폴더",
+    "es": "Carpeta de datos",
+    "fr": "Dossier de données",
+    "de": "Datenordner",
+    "pt": "Pasta de dados"
+  },
+  "Not connected": {
+    "zh-Hant": "未連線",
+    "ja": "未接続",
+    "ko": "연결 안 됨",
+    "es": "Sin conexión",
+    "fr": "Non connecté",
+    "de": "Nicht verbunden",
+    "pt": "Desconectado"
+  },
+  "Choose Directory…": {
+    "zh-Hant": "選擇資料夾…",
+    "ja": "フォルダーを選択…",
+    "ko": "폴더 선택…",
+    "es": "Elegir carpeta…",
+    "fr": "Choisir un dossier…",
+    "de": "Ordner wählen…",
+    "pt": "Escolher pasta…"
+  },
+  "Recognises Codex Desktop, CLI, VS Code and IDEA activity automatically": {
+    "zh-Hant": "自動偵測 Codex Desktop、CLI、VS Code 和 IDEA 的活動",
+    "ja": "Codex Desktop、CLI、VS Code、IDEA のアクティビティを自動検出します。",
+    "ko": "Codex Desktop, CLI, VS Code 및 IDEA의 활동을 자동으로 감지합니다.",
+    "es": "Detecta automáticamente la actividad de Codex Desktop, CLI, VS Code e IDEA.",
+    "fr": "Détecte automatiquement l’activité de Codex Desktop, CLI, VS Code et IDEA.",
+    "de": "Erkennt Aktivitäten in Codex Desktop, CLI, VS Code und IDEA automatisch.",
+    "pt": "Detecta automaticamente a atividade do Codex Desktop, CLI, VS Code e IDEA."
+  },
+  "Not checked": {
+    "zh-Hant": "未檢查",
+    "ja": "未確認",
+    "ko": "확인 전",
+    "es": "Sin comprobar",
+    "fr": "Non vérifié",
+    "de": "Ungeprüft",
+    "pt": "Não verificado"
+  },
+  "Writes logs to %1 for debugging.": {
+    "zh-Hant": "將記錄寫入 %1 以便偵錯。",
+    "ja": "デバッグ用のログを %1 に書き込みます。",
+    "ko": "디버깅용 로그를 %1 경로에 저장합니다.",
+    "es": "Guarda los registros en %1 para facilitar la depuración.",
+    "fr": "Enregistre les journaux dans %1 pour le débogage.",
+    "de": "Speichert die Protokolle zur Fehlersuche in %1.",
+    "pt": "Salva os registros em %1 para depuração."
+  },
+  "Info": {
+    "zh-Hant": "資訊",
+    "ja": "情報",
+    "ko": "정보",
+    "es": "Información",
+    "fr": "Informations",
+    "de": "Information",
+    "pt": "Informação"
+  },
+  "Verbose": {
+    "zh-Hant": "詳細",
+    "ja": "詳細",
+    "ko": "상세",
+    "es": "Detallado",
+    "fr": "Détaillé",
+    "de": "Ausführlich",
+    "pt": "Detalhado"
+  },
+  "Clear cost / cookie cache": {
+    "zh-Hant": "清除費用與 Cookie 快取",
+    "ja": "費用と Cookie のキャッシュを消去",
+    "ko": "비용 및 쿠키 캐시 지우기",
+    "es": "Borrar caché de costes y cookies",
+    "fr": "Vider le cache des coûts et des cookies",
+    "de": "Kosten- und Cookie-Cache leeren",
+    "pt": "Limpar cache de custos e cookies"
+  },
+  "Not ported": {
+    "zh-Hant": "尚未支援",
+    "ja": "未対応",
+    "ko": "아직 지원 안 됨",
+    "es": "Aún no disponible",
+    "fr": "Pas encore disponible",
+    "de": "Noch nicht verfügbar",
+    "pt": "Ainda indisponível"
+  },
+  "Clear cached cost scans or the browser cookie cache.": {
+    "zh-Hant": "清除快取的費用掃描結果或瀏覽器的 Cookie 快取。",
+    "ja": "費用のスキャン結果のキャッシュ、またはブラウザーの Cookie キャッシュを消去します。",
+    "ko": "저장된 비용 스캔 결과나 브라우저의 쿠키 캐시를 지웁니다.",
+    "es": "Borra los resultados del análisis de costes guardados en caché o la caché de cookies del navegador.",
+    "fr": "Efface les résultats en cache de l’analyse des coûts ou le cache des cookies du navigateur.",
+    "de": "Löscht die zwischengespeicherten Ergebnisse der Kostenanalyse oder den Cookie-Cache des Browsers.",
+    "pt": "Limpa os resultados da análise de custos em cache ou o cache de cookies do navegador."
+  },
+  "Temporarily drive the tray and floating light to check red, yellow and green effects.": {
+    "zh-Hant": "暫時控制系統匣和浮動燈號，檢查紅、黃、綠三色燈效。",
+    "ja": "タスクトレイとフローティングランプを一時的に操作して、赤・黄・緑の点灯効果を確認します。",
+    "ko": "시스템 트레이와 플로팅 표시등을 일시적으로 제어해 빨간색, 노란색, 초록색 효과를 확인합니다.",
+    "es": "Activa temporalmente las luces de la bandeja del sistema y del indicador flotante para probar los efectos en rojo, amarillo y verde.",
+    "fr": "Contrôle temporairement les voyants de la zone de notification et le voyant flottant pour tester les effets rouge, jaune et vert.",
+    "de": "Steuert vorübergehend die Leuchten im Infobereich und die schwebende Leuchte, um die Effekte in Rot, Gelb und Grün zu prüfen.",
+    "pt": "Aciona temporariamente as luzes da bandeja do sistema e o indicador flutuante para testar os efeitos em vermelho, amarelo e verde."
+  },
+  "Checks GitHub Releases once a day and offers to download the update, then relaunch to install.": {
+    "zh-Hant": "每天檢查一次 GitHub Releases。若有更新，會提示您下載並重新啟動應用程式以安裝更新。",
+    "ja": "1 日 1 回 GitHub Releases を確認します。更新がある場合はダウンロードを案内し、アプリの再起動時にインストールします。",
+    "ko": "하루에 한 번 GitHub Releases를 확인합니다. 업데이트가 있으면 다운로드 후 앱을 다시 시작해 설치하도록 안내합니다.",
+    "es": "Consulta GitHub Releases una vez al día. Si hay una actualización, te ofrece descargarla y reiniciar la aplicación para instalarla.",
+    "fr": "Consulte GitHub Releases une fois par jour. Si une mise à jour est disponible, propose de la télécharger puis de relancer l’application pour l’installer.",
+    "de": "Prüft GitHub Releases einmal täglich. Ist ein Update verfügbar, wird angeboten, es herunterzuladen und die App zur Installation neu zu starten.",
+    "pt": "Consulta o GitHub Releases uma vez por dia. Se houver uma atualização, oferece a opção de baixá-la e reiniciar o aplicativo para instalá-la."
+  },
+  "Automatically download and install updates": {
+    "zh-Hant": "自動下載並安裝更新",
+    "ja": "アップデートを自動的にダウンロードしてインストール",
+    "ko": "업데이트 자동 다운로드 및 설치",
+    "es": "Descargar e instalar actualizaciones automáticamente",
+    "fr": "Télécharger et installer automatiquement les mises à jour",
+    "de": "Updates automatisch herunterladen und installieren",
+    "pt": "Baixar e instalar atualizações automaticamente"
+  },
+  "Downloads and verifies in the background, then installs when you quit Agent Signal Bar.": {
+    "zh-Hant": "在背景下載並驗證更新，結束 Agent Signal Bar 時安裝。",
+    "ja": "バックグラウンドでアップデートをダウンロードして検証し、Agent Signal Bar の終了時にインストールします。",
+    "ko": "백그라운드에서 업데이트를 다운로드하고 검증한 후 Agent Signal Bar 종료 시 설치합니다.",
+    "es": "Descarga y verifica la actualización en segundo plano y la instala al salir de Agent Signal Bar.",
+    "fr": "Télécharge et vérifie la mise à jour en arrière-plan, puis l’installe lorsque vous quittez Agent Signal Bar.",
+    "de": "Lädt das Update im Hintergrund herunter, überprüft es und installiert es beim Beenden von Agent Signal Bar.",
+    "pt": "Baixa e verifica a atualização em segundo plano e a instala quando você sai do Agent Signal Bar."
+  },
+  "Copied": {
+    "zh-Hant": "已複製",
+    "ja": "コピー済み",
+    "ko": "복사됨",
+    "es": "Copiado",
+    "fr": "Copié",
+    "de": "Kopiert",
+    "pt": "Copiado"
+  },
+  "Checked": {
+    "zh-Hant": "已檢查",
+    "ja": "確認済み",
+    "ko": "확인됨",
+    "es": "Comprobado",
+    "fr": "Vérifié",
+    "de": "Geprüft",
+    "pt": "Verificado"
+  },
+  "Exporting…": {
+    "zh-Hant": "匯出中…",
+    "ja": "書き出し中…",
+    "ko": "내보내는 중…",
+    "es": "Exportando…",
+    "fr": "Export en cours…",
+    "de": "Export läuft…",
+    "pt": "Exportando…"
+  },
+  "Install and Relaunch": {
+    "zh-Hant": "安裝並重新啟動",
+    "ja": "インストールして再起動",
+    "ko": "설치 후 다시 시작",
+    "es": "Instalar y reiniciar",
+    "fr": "Installer et relancer",
+    "de": "Installieren und neu starten",
+    "pt": "Instalar e reiniciar"
+  },
+  "View Update…": {
+    "zh-Hant": "查看更新…",
+    "ja": "更新を表示…",
+    "ko": "업데이트 보기…",
+    "es": "Ver actualización…",
+    "fr": "Voir la mise à jour…",
+    "de": "Update anzeigen…",
+    "pt": "Ver atualização…"
+  },
+  "Checking for updates…": {
+    "zh-Hant": "正在檢查更新…",
+    "ja": "アップデートを確認中…",
+    "ko": "업데이트 확인 중…",
+    "es": "Buscando actualizaciones…",
+    "fr": "Recherche de mises à jour…",
+    "de": "Updates werden gesucht…",
+    "pt": "Procurando atualizações…"
+  },
+  "This build has no update feed. Installers from GitHub Releases check for updates.": {
+    "zh-Hant": "此版本未設定更新來源。從 GitHub Releases 安裝的版本可檢查更新。",
+    "ja": "このビルドには更新元が設定されていません。GitHub Releases からインストールした版では更新を確認できます。",
+    "ko": "이 빌드에는 업데이트 피드가 없습니다. GitHub Releases에서 설치한 버전은 업데이트를 확인할 수 있습니다.",
+    "es": "Esta compilación no tiene una fuente de actualizaciones. Las versiones instaladas desde GitHub Releases pueden buscarlas.",
+    "fr": "Cette version ne dispose pas de flux de mises à jour. Les versions installées depuis GitHub Releases peuvent rechercher des mises à jour.",
+    "de": "Für diesen Build ist keine Updatequelle eingerichtet. Über GitHub Releases installierte Versionen können nach Updates suchen.",
+    "pt": "Esta compilação não tem uma fonte de atualizações. As versões instaladas pelo GitHub Releases podem procurar atualizações."
+  },
+  "A new version of Agent Signal Bar is available!": {
+    "zh-Hant": "Agent Signal Bar 有新版本可用！",
+    "ja": "Agent Signal Bar の新しいバージョンが利用できます！",
+    "ko": "Agent Signal Bar 새 버전을 사용할 수 있습니다!",
+    "es": "¡Hay una nueva versión de Agent Signal Bar!",
+    "fr": "Une nouvelle version d’Agent Signal Bar est disponible !",
+    "de": "Eine neue Version von Agent Signal Bar ist verfügbar!",
+    "pt": "Há uma nova versão do Agent Signal Bar!"
+  },
+  "Agent Signal Bar %1 is the newest version available.": {
+    "zh-Hant": "Agent Signal Bar %1 已是最新版本。",
+    "ja": "Agent Signal Bar %1 は最新バージョンです。",
+    "ko": "Agent Signal Bar %1이 최신 버전입니다.",
+    "es": "Agent Signal Bar %1 es la última versión disponible.",
+    "fr": "Agent Signal Bar %1 est la dernière version disponible.",
+    "de": "Agent Signal Bar %1 ist die neueste verfügbare Version.",
+    "pt": "Agent Signal Bar %1 é a versão mais recente disponível."
+  },
+  "Agent Signal Bar quits now and relaunches when the installer is done.": {
+    "zh-Hant": "Agent Signal Bar 即將結束，安裝完成後會重新啟動。",
+    "ja": "Agent Signal Bar を終了し、インストール完了後に再起動します。",
+    "ko": "지금 Agent Signal Bar를 종료하고 설치가 끝나면 다시 시작합니다.",
+    "es": "Agent Signal Bar se cerrará ahora y se volverá a abrir al terminar la instalación.",
+    "fr": "Agent Signal Bar va se fermer et se relancera une fois l’installation terminée.",
+    "de": "Agent Signal Bar wird jetzt beendet und nach der Installation neu gestartet.",
+    "pt": "O Agent Signal Bar será fechado agora e reaberto após a instalação."
+  },
+  "Automatic Updates": {
+    "zh-Hant": "自動更新",
+    "ja": "自動アップデート",
+    "ko": "자동 업데이트",
+    "es": "Actualizaciones automáticas",
+    "fr": "Mises à jour automatiques",
+    "de": "Automatische Updates",
+    "pt": "Atualizações automáticas"
+  },
+  "Automatically download and install updates in the future": {
+    "zh-Hant": "日後自動下載並安裝更新",
+    "ja": "今後はアップデートを自動的にダウンロードしてインストールする",
+    "ko": "앞으로 업데이트를 자동으로 다운로드하고 설치",
+    "es": "Descargar e instalar automáticamente las próximas actualizaciones",
+    "fr": "Télécharger et installer automatiquement les prochaines mises à jour",
+    "de": "Künftige Updates automatisch laden und installieren",
+    "pt": "Baixar e instalar as próximas atualizações automaticamente"
+  },
+  "Cannot write to %1; get the installer from the download page.": {
+    "zh-Hant": "無法寫入 %1。請從下載頁面取得安裝程式。",
+    "ja": "%1 に書き込めません。ダウンロードページからインストーラーを入手してください。",
+    "ko": "%1에 쓸 수 없습니다. 다운로드 페이지에서 설치 파일을 받으세요.",
+    "es": "No se puede escribir en %1. Obtén el instalador en la página de descargas.",
+    "fr": "Impossible d’écrire dans %1. Récupérez le programme d’installation sur la page de téléchargement.",
+    "de": "Schreiben in %1 nicht möglich. Laden Sie das Installationsprogramm von der Downloadseite herunter.",
+    "pt": "Não foi possível gravar em %1. Obtenha o instalador na página de downloads."
+  },
+  "Check Automatically": {
+    "zh-Hant": "自動檢查",
+    "ja": "自動で確認",
+    "ko": "자동 확인",
+    "es": "Buscar automáticamente",
+    "fr": "Vérifier automatiquement",
+    "de": "Automatisch suchen",
+    "pt": "Verificar automaticamente"
+  },
+  "Check for updates automatically?": {
+    "zh-Hant": "要自動檢查更新嗎？",
+    "ja": "アップデートを自動で確認しますか？",
+    "ko": "업데이트를 자동으로 확인할까요?",
+    "es": "¿Buscar actualizaciones automáticamente?",
+    "fr": "Rechercher automatiquement les mises à jour ?",
+    "de": "Automatisch nach Updates suchen?",
+    "pt": "Verificar atualizações automaticamente?"
+  },
+  "Could not create the download folder: %1": {
+    "zh-Hant": "無法建立下載資料夾：%1",
+    "ja": "ダウンロードフォルダーを作成できませんでした：%1",
+    "ko": "다운로드 폴더를 만들 수 없습니다. %1",
+    "es": "No se pudo crear la carpeta de descargas: %1",
+    "fr": "Impossible de créer le dossier de téléchargement : %1",
+    "de": "Downloadordner konnte nicht erstellt werden: %1",
+    "pt": "Não foi possível criar a pasta de downloads: %1"
+  },
+  "Could not read the downloaded file.": {
+    "zh-Hant": "無法讀取下載的檔案。",
+    "ja": "ダウンロードしたファイルを読み込めませんでした。",
+    "ko": "다운로드한 파일을 읽을 수 없습니다.",
+    "es": "No se pudo leer el archivo descargado.",
+    "fr": "Impossible de lire le fichier téléchargé.",
+    "de": "Die heruntergeladene Datei konnte nicht gelesen werden.",
+    "pt": "Não foi possível ler o arquivo baixado."
+  },
+  "Could not read the update feed: %1": {
+    "zh-Hant": "無法讀取更新來源：%1",
+    "ja": "アップデート情報を読み込めませんでした：%1",
+    "ko": "업데이트 피드를 읽을 수 없습니다. %1",
+    "es": "No se pudo leer la fuente de actualizaciones: %1",
+    "fr": "Impossible de lire le flux de mises à jour : %1",
+    "de": "Update-Feed konnte nicht gelesen werden: %1",
+    "pt": "Não foi possível ler o feed de atualizações: %1"
+  },
+  "Could not save the downloaded file.": {
+    "zh-Hant": "無法儲存下載的檔案。",
+    "ja": "ダウンロードしたファイルを保存できませんでした。",
+    "ko": "다운로드한 파일을 저장할 수 없습니다.",
+    "es": "No se pudo guardar el archivo descargado.",
+    "fr": "Impossible d’enregistrer le fichier téléchargé.",
+    "de": "Die heruntergeladene Datei konnte nicht gespeichert werden.",
+    "pt": "Não foi possível salvar o arquivo baixado."
+  },
+  "Could not start the installer.": {
+    "zh-Hant": "無法啟動安裝程式。",
+    "ja": "インストーラーを起動できませんでした。",
+    "ko": "설치 프로그램을 시작할 수 없습니다.",
+    "es": "No se pudo iniciar el instalador.",
+    "fr": "Impossible de lancer le programme d’installation.",
+    "de": "Das Installationsprogramm konnte nicht gestartet werden.",
+    "pt": "Não foi possível iniciar o instalador."
+  },
+  "Could not write the download: %1": {
+    "zh-Hant": "無法寫入下載的檔案：%1",
+    "ja": "ダウンロードファイルを書き込めませんでした：%1",
+    "ko": "다운로드 파일을 쓸 수 없습니다. %1",
+    "es": "No se pudo escribir el archivo descargado: %1",
+    "fr": "Impossible d’écrire le fichier téléchargé : %1",
+    "de": "Die heruntergeladene Datei konnte nicht geschrieben werden: %1",
+    "pt": "Não foi possível gravar o arquivo baixado: %1"
+  },
+  "Don’t Check": {
+    "zh-Hant": "不要檢查",
+    "ja": "確認しない",
+    "ko": "확인 안 함",
+    "es": "No buscar",
+    "fr": "Ne pas vérifier",
+    "de": "Nicht suchen",
+    "pt": "Não verificar"
+  },
+  "Downloading update… %1": {
+    "zh-Hant": "正在下載更新… %1",
+    "ja": "アップデートをダウンロード中… %1",
+    "ko": "업데이트 다운로드 중… %1",
+    "es": "Descargando actualización… %1",
+    "fr": "Téléchargement de la mise à jour… %1",
+    "de": "Update wird heruntergeladen… %1",
+    "pt": "Baixando atualização… %1"
+  },
+  "Install Update": {
+    "zh-Hant": "安裝更新",
+    "ja": "アップデートをインストール",
+    "ko": "업데이트 설치",
+    "es": "Instalar actualización",
+    "fr": "Installer la mise à jour",
+    "de": "Update installieren",
+    "pt": "Instalar atualização"
+  },
+  "Install on Quit": {
+    "zh-Hant": "結束時安裝",
+    "ja": "終了時にインストール",
+    "ko": "종료 시 설치",
+    "es": "Instalar al salir",
+    "fr": "Installer à la fermeture",
+    "de": "Beim Beenden installieren",
+    "pt": "Instalar ao sair"
+  },
+  "Installing the update…": {
+    "zh-Hant": "正在安裝更新…",
+    "ja": "アップデートをインストール中…",
+    "ko": "업데이트 설치 중…",
+    "es": "Instalando la actualización…",
+    "fr": "Installation de la mise à jour…",
+    "de": "Update wird installiert…",
+    "pt": "Instalando a atualização…"
+  },
+  "Installing update…": {
+    "zh-Hant": "正在安裝更新…",
+    "ja": "アップデートをインストール中…",
+    "ko": "업데이트 설치 중…",
+    "es": "Instalando actualización…",
+    "fr": "Installation de la mise à jour…",
+    "de": "Update wird installiert…",
+    "pt": "Instalando atualização…"
+  },
+  "Last checked: ": {
+    "zh-Hant": "上次檢查： ",
+    "ja": "前回の確認： ",
+    "ko": "마지막 확인: ",
+    "es": "Última comprobación: ",
+    "fr": "Dernière vérification : ",
+    "de": "Zuletzt geprüft: ",
+    "pt": "Última verificação: "
+  },
+  "Learn More…": {
+    "zh-Hant": "瞭解更多…",
+    "ja": "詳しく見る…",
+    "ko": "자세히 알아보기…",
+    "es": "Más información…",
+    "fr": "En savoir plus…",
+    "de": "Mehr erfahren…",
+    "pt": "Saiba mais…"
+  },
+  "Preparing to install…": {
+    "zh-Hant": "正在準備安裝…",
+    "ja": "インストールの準備中…",
+    "ko": "설치 준비 중…",
+    "es": "Preparando la instalación…",
+    "fr": "Préparation de l’installation…",
+    "de": "Installation wird vorbereitet…",
+    "pt": "Preparando a instalação…"
+  },
+  "Ready to Install": {
+    "zh-Hant": "已可安裝",
+    "ja": "インストールの準備完了",
+    "ko": "설치 준비 완료",
+    "es": "Listo para instalar",
+    "fr": "Prêt à installer",
+    "de": "Bereit zur Installation",
+    "pt": "Pronto para instalar"
+  },
+  "Release Notes:": {
+    "zh-Hant": "版本說明：",
+    "ja": "リリースノート：",
+    "ko": "릴리스 노트:",
+    "es": "Notas de la versión:",
+    "fr": "Notes de version :",
+    "de": "Versionshinweise:",
+    "pt": "Notas da versão:"
+  },
+  "Remind Me Later": {
+    "zh-Hant": "稍後提醒我",
+    "ja": "後で通知",
+    "ko": "나중에 알림",
+    "es": "Recordármelo más tarde",
+    "fr": "Me le rappeler plus tard",
+    "de": "Später erinnern",
+    "pt": "Lembrar mais tarde"
+  },
+  "Should Agent Signal Bar automatically check for updates? You can always check manually in Settings → About.": {
+    "zh-Hant": "要讓 Agent Signal Bar 自動檢查更新嗎？你也可以隨時在「設定 → 關於」中手動檢查。",
+    "ja": "Agent Signal Bar でアップデートを自動確認しますか？「設定 → バージョン情報」からいつでも手動で確認できます。",
+    "ko": "Agent Signal Bar가 업데이트를 자동으로 확인하도록 할까요? 설정 → 정보에서 언제든지 직접 확인할 수도 있습니다.",
+    "es": "¿Quieres que Agent Signal Bar busque actualizaciones automáticamente? También puedes buscarlas cuando quieras en Configuración → Acerca de.",
+    "fr": "Souhaitez-vous qu’Agent Signal Bar recherche automatiquement les mises à jour ? Vous pouvez les rechercher à tout moment dans Paramètres → À propos.",
+    "de": "Soll Agent Signal Bar automatisch nach Updates suchen? Unter Einstellungen → Info können Sie jederzeit manuell danach suchen.",
+    "pt": "O Agent Signal Bar deve verificar atualizações automaticamente? Você também pode verificar a qualquer momento em Configurações → Sobre."
+  },
+  "Skip This Version": {
+    "zh-Hant": "略過此版本",
+    "ja": "このバージョンをスキップ",
+    "ko": "이 버전 건너뛰기",
+    "es": "Omitir esta versión",
+    "fr": "Ignorer cette version",
+    "de": "Diese Version überspringen",
+    "pt": "Pular esta versão"
+  },
+  "Software Update": {
+    "zh-Hant": "軟體更新",
+    "ja": "ソフトウェア更新",
+    "ko": "소프트웨어 업데이트",
+    "es": "Actualización de software",
+    "fr": "Mise à jour du logiciel",
+    "de": "Softwareupdate",
+    "pt": "Atualização de software"
+  },
+  "The download failed: %1": {
+    "zh-Hant": "下載失敗：%1",
+    "ja": "ダウンロードに失敗しました：%1",
+    "ko": "다운로드 실패: %1",
+    "es": "Error al descargar: %1",
+    "fr": "Échec du téléchargement : %1",
+    "de": "Download fehlgeschlagen: %1",
+    "pt": "Falha no download: %1"
+  },
+  "The download is larger than the feed says; it was discarded.": {
+    "zh-Hant": "下載的檔案大於更新來源標示的大小，已捨棄。",
+    "ja": "ダウンロードしたファイルが更新情報に記載されたサイズより大きいため、破棄しました。",
+    "ko": "다운로드한 파일이 업데이트 피드에 명시된 크기보다 커서 삭제했습니다.",
+    "es": "El archivo descargado supera el tamaño indicado en la fuente de actualizaciones y se ha descartado.",
+    "fr": "Le fichier téléchargé dépasse la taille annoncée dans le flux de mises à jour. Il a été supprimé.",
+    "de": "Die Datei ist größer als im Update-Feed angegeben und wurde verworfen.",
+    "pt": "O arquivo baixado é maior do que o indicado no feed de atualizações e foi descartado."
+  },
+  "The download returned HTTP %1.": {
+    "zh-Hant": "下載伺服器傳回 HTTP %1。",
+    "ja": "ダウンロード先から HTTP %1 が返されました。",
+    "ko": "다운로드 서버가 HTTP %1을 반환했습니다.",
+    "es": "El servidor de descarga devolvió HTTP %1.",
+    "fr": "Le serveur de téléchargement a renvoyé le code HTTP %1.",
+    "de": "Der Downloadserver hat HTTP %1 zurückgegeben.",
+    "pt": "O servidor de download retornou HTTP %1."
+  },
+  "The download's size does not match the feed (%1, expected %2).": {
+    "zh-Hant": "下載的檔案大小與更新來源不符（實際為 %1，應為 %2）。",
+    "ja": "ファイルサイズが更新情報と一致しません（実際は %1、予定は %2）。",
+    "ko": "다운로드한 파일 크기가 업데이트 피드와 다릅니다(실제 %1, 예상 %2).",
+    "es": "El tamaño de la descarga no coincide con el indicado en la fuente de actualizaciones (%1 en lugar de %2).",
+    "fr": "La taille du fichier ne correspond pas à celle indiquée dans le flux de mises à jour (%1 au lieu de %2).",
+    "de": "Die Dateigröße stimmt nicht mit dem Update-Feed überein (%1 statt %2).",
+    "pt": "O tamanho do arquivo não corresponde ao indicado no feed de atualizações (%1 em vez de %2)."
+  },
+  "The installer is not code-signed by the same publisher as this app; it was discarded.": {
+    "zh-Hant": "安裝程式與此應用程式的程式碼簽署者不同，已捨棄安裝程式。",
+    "ja": "インストーラーのコード署名がこのアプリと同じ発行元のものではないため、破棄しました。",
+    "ko": "설치 프로그램의 코드 서명 게시자가 이 앱과 일치하지 않아 설치 파일을 삭제했습니다.",
+    "es": "El instalador no está firmado por el mismo editor que esta aplicación y se ha descartado.",
+    "fr": "Le programme d’installation n’est pas signé par le même éditeur que cette application. Il a été supprimé.",
+    "de": "Das Installationsprogramm wurde verworfen, da es nicht vom selben Herausgeber wie diese App signiert ist.",
+    "pt": "O instalador não tem a assinatura do mesmo fornecedor deste aplicativo e foi descartado."
+  },
+  "The update feed is not valid: %1": {
+    "zh-Hant": "更新來源格式無效：%1",
+    "ja": "アップデート情報の形式が無効です：%1",
+    "ko": "업데이트 피드가 올바르지 않습니다. %1",
+    "es": "La fuente de actualizaciones no es válida: %1",
+    "fr": "Flux de mises à jour non valide : %1",
+    "de": "Ungültiger Update-Feed: %1",
+    "pt": "Feed de atualizações inválido: %1"
+  },
+  "The update feed returned HTTP %1.": {
+    "zh-Hant": "更新來源傳回 HTTP %1。",
+    "ja": "アップデート情報の取得先から HTTP %1 が返されました。",
+    "ko": "업데이트 피드가 HTTP %1을 반환했습니다.",
+    "es": "La fuente de actualizaciones devolvió HTTP %1.",
+    "fr": "Le flux de mises à jour a renvoyé le code HTTP %1.",
+    "de": "Der Update-Feed hat HTTP %1 zurückgegeben.",
+    "pt": "O feed de atualizações retornou HTTP %1."
+  },
+  "The update is not a Windows installer.": {
+    "zh-Hant": "更新檔並非 Windows 安裝程式。",
+    "ja": "更新ファイルは Windows 用インストーラーではありません。",
+    "ko": "업데이트 파일이 Windows 설치 프로그램이 아닙니다.",
+    "es": "El archivo de actualización no es un instalador de Windows.",
+    "fr": "Le fichier de mise à jour n’est pas un programme d’installation Windows.",
+    "de": "Die Update-Datei ist kein Windows-Installationsprogramm.",
+    "pt": "O arquivo de atualização não é um instalador do Windows."
+  },
+  "The update's EdDSA signature is not valid; it was discarded.": {
+    "zh-Hant": "更新的 EdDSA 簽章無效，已捨棄更新檔。",
+    "ja": "アップデートの EdDSA 署名が無効なため、ファイルを破棄しました。",
+    "ko": "업데이트의 EdDSA 서명이 올바르지 않아 파일을 삭제했습니다.",
+    "es": "La firma EdDSA de la actualización no es válida y se ha descartado el archivo.",
+    "fr": "La signature EdDSA de la mise à jour est invalide. Le fichier a été supprimé.",
+    "de": "Das Update wurde wegen einer ungültigen EdDSA-Signatur verworfen.",
+    "pt": "A assinatura EdDSA da atualização é inválida e o arquivo foi descartado."
+  },
+  "This version has no release notes.": {
+    "zh-Hant": "此版本未附版本說明。",
+    "ja": "このバージョンにはリリースノートがありません。",
+    "ko": "이 버전에는 릴리스 노트가 없습니다.",
+    "es": "No hay notas para esta versión.",
+    "fr": "Cette version ne comporte aucune note de publication.",
+    "de": "Für diese Version liegen keine Versionshinweise vor.",
+    "pt": "Não há notas para esta versão."
+  },
+  "Update Error!": {
+    "zh-Hant": "更新時發生錯誤！",
+    "ja": "アップデートエラー！",
+    "ko": "업데이트 오류!",
+    "es": "¡Error de actualización!",
+    "fr": "Erreur de mise à jour !",
+    "de": "Fehler beim Update!",
+    "pt": "Erro na atualização!"
+  },
+  "Verifying the update…": {
+    "zh-Hant": "正在驗證更新…",
+    "ja": "アップデートを検証中…",
+    "ko": "업데이트 검증 중…",
+    "es": "Verificando la actualización…",
+    "fr": "Vérification de la mise à jour…",
+    "de": "Update wird überprüft…",
+    "pt": "Verificando a atualização…"
+  },
+  "Version %1 is available. Current version: %2.": {
+    "zh-Hant": "有新版本 %1 可用，目前版本為 %2。",
+    "ja": "バージョン %1 が利用できます。現在のバージョンは %2 です。",
+    "ko": "버전 %1을 사용할 수 있습니다. 현재 버전은 %2입니다.",
+    "es": "La versión %1 está disponible. Versión actual: %2.",
+    "fr": "La version %1 est disponible. Version actuelle : %2.",
+    "de": "Version %1 ist verfügbar. Aktuelle Version: %2.",
+    "pt": "A versão %1 está disponível. Versão atual: %2."
+  },
+  "Version %1 is downloaded and installs when you quit, or restart now from the menu.": {
+    "zh-Hant": "版本 %1 已下載，結束時會自動安裝。你也可以從選單立即重新啟動安裝。",
+    "ja": "バージョン %1 をダウンロードしました。終了時にインストールされます。メニューから今すぐ再起動してインストールすることもできます。",
+    "ko": "버전 %1을 다운로드했습니다. 앱을 종료하면 설치됩니다. 메뉴에서 지금 다시 시작해 설치할 수도 있습니다.",
+    "es": "Se ha descargado la versión %1. Se instalará al salir. También puedes reiniciar ahora desde el menú.",
+    "fr": "La version %1 a été téléchargée et sera installée à la fermeture. Vous pouvez aussi redémarrer l’application maintenant depuis le menu.",
+    "de": "Version %1 wurde heruntergeladen und wird beim Beenden installiert. Sie können die App auch jetzt über das Menü neu starten.",
+    "pt": "A versão %1 foi baixada e será instalada ao sair. Você também pode reiniciar o aplicativo agora pelo menu."
+  },
+  "Version %1 is ready to install.": {
+    "zh-Hant": "版本 %1 已可安裝。",
+    "ja": "バージョン %1 をインストールする準備ができました。",
+    "ko": "버전 %1을 설치할 준비가 되었습니다.",
+    "es": "La versión %1 está lista para instalarse.",
+    "fr": "La version %1 est prête à être installée.",
+    "de": "Version %1 ist zur Installation bereit.",
+    "pt": "A versão %1 está pronta para instalação."
+  },
+  "View full release notes on GitHub": {
+    "zh-Hant": "在 GitHub 查看完整版本說明",
+    "ja": "GitHub でリリースノートの全文を表示",
+    "ko": "GitHub에서 전체 릴리스 노트 보기",
+    "es": "Ver las notas completas de la versión en GitHub",
+    "fr": "Voir les notes de version complètes sur GitHub",
+    "de": "Vollständige Versionshinweise auf GitHub ansehen",
+    "pt": "Ver as notas completas da versão no GitHub"
+  },
+  "You’re up to date!": {
+    "zh-Hant": "已是最新版本！",
+    "ja": "最新バージョンです！",
+    "ko": "최신 버전입니다!",
+    "es": "¡Ya tienes la última versión!",
+    "fr": "Vous disposez de la dernière version !",
+    "de": "Sie haben die neueste Version!",
+    "pt": "Você já tem a versão mais recente!"
+  },
+  "Green blink sound": {
+    "zh-Hant": "綠燈閃爍提示音",
+    "ja": "緑の点滅時の通知音",
+    "ko": "녹색등 깜박임 알림음",
+    "es": "Sonido al parpadear en verde",
+    "fr": "Son du clignotement vert",
+    "de": "Ton bei grünem Blinken",
+    "pt": "Som ao piscar em verde"
+  },
+  "Red breathe": {
+    "zh-Hant": "紅燈呼吸",
+    "ja": "赤のゆるやかな明滅",
+    "ko": "빨간색 서서히 깜박임",
+    "es": "Rojo pulsante",
+    "fr": "Rouge pulsé",
+    "de": "Rot pulsierend",
+    "pt": "Vermelho pulsante"
+  },
+  "Red steady": {
+    "zh-Hant": "紅燈恆亮",
+    "ja": "赤の点灯",
+    "ko": "빨간색 계속 켜짐",
+    "es": "Rojo fijo",
+    "fr": "Rouge fixe",
+    "de": "Rot durchgehend",
+    "pt": "Vermelho fixo"
+  },
+  "Sound alerts": {
+    "zh-Hant": "聲音提醒",
+    "ja": "サウンド通知",
+    "ko": "소리 알림",
+    "es": "Alertas de sonido",
+    "fr": "Alertes sonores",
+    "de": "Akustische Hinweise",
+    "pt": "Alertas sonoros"
+  },
+  "Volume": {
+    "zh-Hant": "音量",
+    "ja": "音量",
+    "ko": "음량",
+    "es": "Volumen",
+    "fr": "Volume",
+    "de": "Lautstärke",
+    "pt": "Volume"
+  },
+  "Yellow breathe": {
+    "zh-Hant": "黃燈呼吸",
+    "ja": "黄色のゆるやかな明滅",
+    "ko": "노란색 서서히 깜박임",
+    "es": "Amarillo pulsante",
+    "fr": "Jaune pulsé",
+    "de": "Gelb pulsierend",
+    "pt": "Amarelo pulsante"
+  },
+  " (could not zip; the folder is kept)": {
+    "zh-Hant": " （無法壓縮，已保留資料夾）",
+    "ja": " （圧縮できなかったため、フォルダーを残しました）",
+    "ko": " (압축하지 못해 폴더를 그대로 두었습니다)",
+    "es": " (no se pudo comprimir, se conserva la carpeta)",
+    "fr": " (compression impossible, dossier conservé)",
+    "de": " (Komprimierung fehlgeschlagen, Ordner beibehalten)",
+    "pt": " (não foi possível compactar, a pasta foi mantida)"
+  },
+  " Backup: ": {
+    "zh-Hant": " 備份： ",
+    "ja": " バックアップ： ",
+    "ko": " 백업: ",
+    "es": " Copia de seguridad: ",
+    "fr": " Sauvegarde : ",
+    "de": " Sicherung: ",
+    "pt": " Cópia de segurança: "
+  },
+  "Brings in thinking, working, permission and done states": {
+    "zh-Hant": "顯示思考中、工作中、等待授權和已完成狀態",
+    "ja": "思考中、作業中、許可待ち、完了の状態を表示",
+    "ko": "생각 중, 작업 중, 권한 승인 대기, 완료 상태 표시",
+    "es": "Mostrar los estados de razonamiento, trabajo, espera de permiso y finalización",
+    "fr": "Afficher les états de réflexion, de travail, d’attente d’autorisation et de fin de tâche",
+    "de": "Status für Denkphase, Arbeit, ausstehende Freigabe und Abschluss anzeigen",
+    "pt": "Mostrar os estados de raciocínio, trabalho, espera por permissão e conclusão"
+  },
+  "Cannot check": {
+    "zh-Hant": "無法檢查",
+    "ja": "確認できません",
+    "ko": "확인할 수 없음",
+    "es": "No se puede comprobar",
+    "fr": "Vérification impossible",
+    "de": "Prüfung nicht möglich",
+    "pt": "Não é possível verificar"
+  },
+  "Cannot read the Claude window right now; its interface may have changed.": {
+    "zh-Hant": "目前無法讀取 Claude 視窗，介面可能已變更。",
+    "ja": "現在、Claude のウインドウを読み取れません。画面の構成が変わった可能性があります。",
+    "ko": "지금은 Claude 창을 읽을 수 없습니다. 인터페이스가 변경되었을 수 있습니다.",
+    "es": "No se puede leer la ventana de Claude en este momento. Es posible que la interfaz haya cambiado.",
+    "fr": "Impossible de lire la fenêtre de Claude pour le moment. Son interface a peut-être changé.",
+    "de": "Das Claude-Fenster kann derzeit nicht ausgelesen werden. Möglicherweise hat sich die Oberfläche geändert.",
+    "pt": "Não foi possível ler a janela do Claude agora. A interface pode ter mudado."
+  },
+  "Claude Desktop reply state (optional)": {
+    "zh-Hant": "Claude 桌面版回覆狀態（選用）",
+    "ja": "Claude デスクトップ版の応答状況（任意）",
+    "ko": "Claude 데스크톱 응답 상태(선택 사항)",
+    "es": "Estado de respuesta de Claude Desktop (opcional)",
+    "fr": "État de la réponse de Claude Desktop (facultatif)",
+    "de": "Antwortstatus von Claude Desktop (optional)",
+    "pt": "Status de resposta do Claude Desktop (opcional)"
+  },
+  "Claude desktop is not running.": {
+    "zh-Hant": "Claude 桌面版未在執行。",
+    "ja": "Claude デスクトップ版は起動していません。",
+    "ko": "Claude 데스크톱이 실행 중이 아닙니다.",
+    "es": "Claude Desktop no está en ejecución.",
+    "fr": "Claude Desktop n’est pas en cours d’exécution.",
+    "de": "Claude Desktop wird nicht ausgeführt.",
+    "pt": "O Claude Desktop não está em execução."
+  },
+  "Claude is responding.": {
+    "zh-Hant": "Claude 正在回覆。",
+    "ja": "Claude が応答中です。",
+    "ko": "Claude가 응답하고 있습니다.",
+    "es": "Claude está respondiendo.",
+    "fr": "Claude est en train de répondre.",
+    "de": "Claude antwortet gerade.",
+    "pt": "O Claude está respondendo."
+  },
+  "Configured": {
+    "zh-Hant": "已設定",
+    "ja": "設定済み",
+    "ko": "설정됨",
+    "es": "Configurado",
+    "fr": "Configuré",
+    "de": "Eingerichtet",
+    "pt": "Configurado"
+  },
+  "Development builds change Claude settings only with --claude-dir.": {
+    "zh-Hant": "開發版只有在指定 --claude-dir 時才會修改 Claude 設定。",
+    "ja": "開発版では --claude-dir を指定した場合のみ Claude の設定を変更します。",
+    "ko": "개발 빌드는 --claude-dir 옵션을 지정한 경우에만 Claude 설정을 변경합니다.",
+    "es": "Las versiones de desarrollo solo cambian la configuración de Claude si se especifica --claude-dir.",
+    "fr": "Les versions de développement ne modifient les paramètres de Claude que si l’option --claude-dir est indiquée.",
+    "de": "Entwicklungsversionen ändern Claude-Einstellungen nur bei Angabe von --claude-dir.",
+    "pt": "As versões de desenvolvimento só alteram as configurações do Claude quando se especifica --claude-dir."
+  },
+  "Development builds change Codex settings only with --codex-dir.": {
+    "zh-Hant": "開發版只有在指定 --codex-dir 時才會修改 Codex 設定。",
+    "ja": "開発版では --codex-dir を指定した場合のみ Codex の設定を変更します。",
+    "ko": "개발 빌드는 --codex-dir 옵션을 지정한 경우에만 Codex 설정을 변경합니다.",
+    "es": "Las versiones de desarrollo solo cambian la configuración de Codex si se especifica --codex-dir.",
+    "fr": "Les versions de développement ne modifient les paramètres de Codex que si l’option --codex-dir est indiquée.",
+    "de": "Entwicklungsversionen ändern Codex-Einstellungen nur bei Angabe von --codex-dir.",
+    "pt": "As versões de desenvolvimento só alteram as configurações do Codex quando se especifica --codex-dir."
+  },
+  "Diagnostics exported: ": {
+    "zh-Hant": "診斷資料已匯出： ",
+    "ja": "診断情報の書き出し先： ",
+    "ko": "진단 정보 내보내기 완료: ",
+    "es": "Diagnóstico exportado: ",
+    "fr": "Diagnostic exporté : ",
+    "de": "Diagnosedaten exportiert: ",
+    "pt": "Diagnóstico exportado: "
+  },
+  "Export failed: ": {
+    "zh-Hant": "匯出失敗： ",
+    "ja": "書き出しに失敗しました： ",
+    "ko": "내보내기 실패: ",
+    "es": "Error de exportación: ",
+    "fr": "Échec de l’exportation : ",
+    "de": "Export fehlgeschlagen: ",
+    "pt": "Falha ao exportar: "
+  },
+  "Hooks already up to date.": {
+    "zh-Hant": "Hook 已是最新版本。",
+    "ja": "Hook はすでに最新です。",
+    "ko": "Hook이 이미 최신 상태입니다.",
+    "es": "Los hooks ya están actualizados.",
+    "fr": "Les hooks sont déjà à jour.",
+    "de": "Die Hooks sind bereits aktuell.",
+    "pt": "Os hooks já estão atualizados."
+  },
+  "Hooks are missing or need repair. They are optional: Codex state still comes from its session logs.": {
+    "zh-Hant": "Hook 尚未安裝或需要修復。即使不安裝，仍會從工作階段記錄讀取 Codex 狀態。",
+    "ja": "Hook が未導入か、修復が必要です。Hook がなくても Codex の状態はセッションログから読み取れます。",
+    "ko": "Hook이 없거나 복구가 필요합니다. Hook을 설치하지 않아도 세션 로그에서 Codex 상태를 읽습니다.",
+    "es": "Faltan hooks o hay que repararlos. Son opcionales. El estado de Codex se sigue leyendo de los registros de sesión.",
+    "fr": "Les hooks sont absents ou à réparer. Ils sont facultatifs. L’état de Codex reste accessible via les journaux de session.",
+    "de": "Hooks fehlen oder müssen repariert werden. Sie sind optional. Der Codex-Status wird weiterhin aus den Sitzungsprotokollen gelesen.",
+    "pt": "Os hooks não estão instalados ou precisam de reparo. São opcionais. O status do Codex continua sendo lido nos logs de sessão."
+  },
+  "Hooks configured. New Codex sessions report permission requests and tool steps right away.": {
+    "zh-Hant": "Hook 已設定。新的 Codex 工作階段會立即回報權限要求和工具執行步驟。",
+    "ja": "Hook を設定しました。新しい Codex セッションでは許可リクエストやツールの実行手順がすぐに報告されます。",
+    "ko": "Hook이 설정되었습니다. 새 Codex 세션에서 권한 요청과 도구 실행 단계를 즉시 알립니다.",
+    "es": "Hooks configurados. Las nuevas sesiones de Codex informan al instante de las solicitudes de permiso y los pasos de ejecución de herramientas.",
+    "fr": "Hooks configurés. Les nouvelles sessions Codex signalent immédiatement les demandes d’autorisation et les étapes d’exécution des outils.",
+    "de": "Hooks eingerichtet. Neue Codex-Sitzungen melden Berechtigungsanfragen und Ausführungsschritte von Tools sofort.",
+    "pt": "Hooks configurados. As novas sessões do Codex informam de imediato as solicitações de permissão e as etapas de execução das ferramentas."
+  },
+  "Hooks installed.": {
+    "zh-Hant": "已安裝 Hook。",
+    "ja": "Hook をインストールしました。",
+    "ko": "Hook이 설치되었습니다.",
+    "es": "Hooks instalados.",
+    "fr": "Hooks installés.",
+    "de": "Hooks installiert.",
+    "pt": "Hooks instalados."
+  },
+  "Needs repair": {
+    "zh-Hant": "需要修復",
+    "ja": "修復が必要",
+    "ko": "복구 필요",
+    "es": "Requiere reparación",
+    "fr": "À réparer",
+    "de": "Reparatur erforderlich",
+    "pt": "Reparo necessário"
+  },
+  "No hooks to remove.": {
+    "zh-Hant": "沒有需要移除的 Hook。",
+    "ja": "削除する Hook はありません。",
+    "ko": "제거할 Hook이 없습니다.",
+    "es": "No hay hooks que quitar.",
+    "fr": "Aucun hook à supprimer.",
+    "de": "Keine Hooks zum Entfernen vorhanden.",
+    "pt": "Não há hooks para remover."
+  },
+  "Not responding now; background completion is unknown.": {
+    "zh-Hant": "目前未偵測到回覆，無法判斷背景工作是否完成。",
+    "ja": "現在は応答を生成していません。バックグラウンド作業が完了したかは不明です。",
+    "ko": "현재 답변을 생성하고 있지 않습니다. 백그라운드 작업의 완료 여부는 알 수 없습니다.",
+    "es": "No se está generando una respuesta. Se desconoce si las tareas en segundo plano han terminado.",
+    "fr": "Aucune réponse en cours. Impossible de savoir si les tâches en arrière-plan sont terminées.",
+    "de": "Derzeit wird keine Antwort erstellt. Ob die Hintergrundaufgaben abgeschlossen sind, ist unbekannt.",
+    "pt": "Nenhuma resposta em andamento. Não é possível saber se as tarefas em segundo plano foram concluídas."
+  },
+  "Read Claude Desktop reply state": {
+    "zh-Hant": "讀取 Claude 桌面版回覆狀態",
+    "ja": "Claude デスクトップ版の応答状況を読み取る",
+    "ko": "Claude 데스크톱 응답 상태 읽기",
+    "es": "Leer el estado de respuesta de Claude Desktop",
+    "fr": "Lire l’état de la réponse de Claude Desktop",
+    "de": "Antwortstatus von Claude Desktop auslesen",
+    "pt": "Ler o status de resposta do Claude Desktop"
+  },
+  "Show": {
+    "zh-Hant": "顯示",
+    "ja": "表示",
+    "ko": "표시",
+    "es": "Mostrar",
+    "fr": "Afficher",
+    "de": "Anzeigen",
+    "pt": "Mostrar"
+  },
+  "Unreadable": {
+    "zh-Hant": "無法讀取",
+    "ja": "読み取り不可",
+    "ko": "읽을 수 없음",
+    "es": "No se puede leer",
+    "fr": "Illisible",
+    "de": "Nicht lesbar",
+    "pt": "Não foi possível ler"
+  },
+  "1.32M tokens": {
+    "zh-Hant": "1.32M Token",
+    "ja": "1.32M トークン",
+    "ko": "1.32M 토큰",
+    "es": "1,32 M de tokens",
+    "fr": "1,32 M de tokens",
+    "de": "1,32 Mio. Tokens",
+    "pt": "1,32 M de tokens"
+  },
+  "34.38M tokens": {
+    "zh-Hant": "34.38M Token",
+    "ja": "34.38M トークン",
+    "ko": "34.38M 토큰",
+    "es": "34,38 M de tokens",
+    "fr": "34,38 M de tokens",
+    "de": "34,38 Mio. Tokens",
+    "pt": "34,38 M de tokens"
+  },
+  "Codex · Terminal running": {
+    "zh-Hant": "Codex · 終端機執行中",
+    "ja": "Codex · ターミナルで実行中",
+    "ko": "Codex · 터미널에서 실행 중",
+    "es": "Codex · En ejecución en la terminal",
+    "fr": "Codex · En cours dans le terminal",
+    "de": "Codex · Im Terminal aktiv",
+    "pt": "Codex · Em execução no terminal"
+  },
+  "Demo Account · Codex OAuth": {
+    "zh-Hant": "示範帳號 · Codex OAuth",
+    "ja": "デモアカウント · Codex OAuth",
+    "ko": "데모 계정 · Codex OAuth",
+    "es": "Cuenta de demostración · Codex OAuth",
+    "fr": "Compte de démonstration · Codex OAuth",
+    "de": "Demokonto · Codex OAuth",
+    "pt": "Conta de demonstração · Codex OAuth"
+  },
+  "Demo data": {
+    "zh-Hant": "示範資料",
+    "ja": "デモデータ",
+    "ko": "데모 데이터",
+    "es": "Datos de demostración",
+    "fr": "Données de démonstration",
+    "de": "Demodaten",
+    "pt": "Dados de demonstração"
+  },
+  "Demo mode writes no state file": {
+    "zh-Hant": "示範模式不會寫入狀態檔",
+    "ja": "デモモードでは状態ファイルを書き込みません",
+    "ko": "데모 모드에서는 상태 파일을 쓰지 않습니다",
+    "es": "El modo de demostración no escribe archivos de estado",
+    "fr": "Le mode démo n’écrit aucun fichier d’état",
+    "de": "Im Demomodus wird keine Statusdatei geschrieben",
+    "pt": "O modo de demonstração não grava arquivos de estado"
+  },
+  "Last 30 days · 34.38M tokens": {
+    "zh-Hant": "近 30 天 · 34.38M Token",
+    "ja": "過去 30 日間 · 34.38M トークン",
+    "ko": "최근 30일 · 34.38M 토큰",
+    "es": "Últimos 30 días · 34,38 M de tokens",
+    "fr": "30 derniers jours · 34,38 M de tokens",
+    "de": "Letzte 30 Tage · 34,38 Mio. Tokens",
+    "pt": "Últimos 30 dias · 34,38 M de tokens"
+  },
+  "Limit resets · 0 available": {
+    "zh-Hant": "限額重設 · 可用 0 次",
+    "ja": "上限のリセット · 残り 0 回",
+    "ko": "한도 재설정 · 0회 가능",
+    "es": "Restablecimientos de límite · 0 disponibles",
+    "fr": "Réinitialisations du plafond · 0 disponible",
+    "de": "Limit zurücksetzen · 0 verfügbar",
+    "pt": "Redefinições de limite · 0 disponíveis"
+  },
+  "Resets 18:25": {
+    "zh-Hant": "18:25 重設",
+    "ja": "18:25 にリセット",
+    "ko": "18:25 재설정",
+    "es": "Se restablece a las 18:25",
+    "fr": "Réinitialisation à 18:25",
+    "de": "Zurücksetzung um 18:25",
+    "pt": "Redefinição às 18:25"
+  },
+  "Resets Sep 12, 16:25": {
+    "zh-Hant": "9 月 12 日 16:25 重設",
+    "ja": "9月12日 16:25 にリセット",
+    "ko": "9월 12일 16:25 재설정",
+    "es": "Se restablece el 12 de sept. a las 16:25",
+    "fr": "Réinitialisation le 12 sept. à 16:25",
+    "de": "Zurücksetzung am 12. Sept. um 16:25",
+    "pt": "Redefinição em 12 de set. às 16:25"
+  },
+  "Running a tool": {
+    "zh-Hant": "正在執行工具",
+    "ja": "ツールを実行中",
+    "ko": "도구 실행 중",
+    "es": "Ejecutando una herramienta",
+    "fr": "Exécution d’un outil",
+    "de": "Tool wird ausgeführt",
+    "pt": "Executando uma ferramenta"
+  },
+  "Scan complete 100% · 16:25": {
+    "zh-Hant": "掃描完成 100% · 16:25",
+    "ja": "スキャン完了 100% · 16:25",
+    "ko": "스캔 완료 100% · 16:25",
+    "es": "Análisis completo 100 % · 16:25",
+    "fr": "Analyse terminée à 100 % · 16:25",
+    "de": "Scan abgeschlossen 100 % · 16:25",
+    "pt": "Verificação concluída 100% · 16:25"
+  },
+  "Scan complete · 16:25": {
+    "zh-Hant": "掃描完成 · 16:25",
+    "ja": "スキャン完了 · 16:25",
+    "ko": "스캔 완료 · 16:25",
+    "es": "Análisis completo · 16:25",
+    "fr": "Analyse terminée · 16:25",
+    "de": "Scan abgeschlossen · 16:25",
+    "pt": "Verificação concluída · 16:25"
+  },
+  "Task finished": {
+    "zh-Hant": "工作已完成",
+    "ja": "タスク完了",
+    "ko": "작업 완료",
+    "es": "Tarea finalizada",
+    "fr": "Tâche terminée",
+    "de": "Aufgabe abgeschlossen",
+    "pt": "Tarefa concluída"
+  },
+  "Today · 1.32M tokens": {
+    "zh-Hant": "今天 · 1.32M Token",
+    "ja": "今日 · 1.32M トークン",
+    "ko": "오늘 · 1.32M 토큰",
+    "es": "Hoy · 1,32 M de tokens",
+    "fr": "Aujourd’hui · 1,32 M de tokens",
+    "de": "Heute · 1,32 Mio. Tokens",
+    "pt": "Hoje · 1,32 M de tokens"
+  },
+  "Updated 16:25": {
+    "zh-Hant": "16:25 更新",
+    "ja": "16:25 更新",
+    "ko": "16:25 업데이트",
+    "es": "Actualizado a las 16:25",
+    "fr": "Mis à jour à 16:25",
+    "de": "Aktualisiert um 16:25",
+    "pt": "Atualizado às 16:25"
+  },
+  "Weekly": {
+    "zh-Hant": "每週",
+    "ja": "週間",
+    "ko": "주간",
+    "es": "Semanal",
+    "fr": "Hebdomadaire",
+    "de": "Wöchentlich",
+    "pt": "Semanal"
+  },
+  "cost USD 190.99": {
+    "zh-Hant": "費用 USD 190.99",
+    "ja": "費用 190.99 USD",
+    "ko": "비용 USD 190.99",
+    "es": "Coste 190,99 USD",
+    "fr": "Coût 190,99 USD",
+    "de": "Kosten 190,99 USD",
+    "pt": "Custo 190,99 USD"
+  },
+  "cost USD 7.32": {
+    "zh-Hant": "費用 USD 7.32",
+    "ja": "費用 7.32 USD",
+    "ko": "비용 USD 7.32",
+    "es": "Coste 7,32 USD",
+    "fr": "Coût 7,32 USD",
+    "de": "Kosten 7,32 USD",
+    "pt": "Custo 7,32 USD"
+  },
+  "Agent Signal Bar %1 is now available. You have %2. Download now?": {
+    "zh-Hant": "Agent Signal Bar %1 已推出。你目前使用 %2。要立即下載嗎？",
+    "ja": "Agent Signal Bar %1 が利用できます。現在のバージョンは %2 です。今すぐダウンロードしますか？",
+    "ko": "Agent Signal Bar %1이 출시되었습니다. 현재 버전은 %2입니다. 지금 다운로드할까요?",
+    "es": "Agent Signal Bar %1 ya está disponible. Tienes la versión %2. ¿Descargar ahora?",
+    "fr": "Agent Signal Bar %1 est disponible. Vous utilisez la version %2. Télécharger maintenant ?",
+    "de": "Agent Signal Bar %1 ist verfügbar. Sie verwenden Version %2. Jetzt herunterladen?",
+    "pt": "O Agent Signal Bar %1 já está disponível. Sua versão é a %2. Baixar agora?"
+  },
+  "Version %1 has been downloaded and verified. Agent Signal Bar will reopen after installation.": {
+    "zh-Hant": "版本 %1 已下載並驗證。安裝完成後，Agent Signal Bar 會重新開啟。",
+    "ja": "バージョン %1 のダウンロードと検証が完了しました。インストール後に Agent Signal Bar が再起動します。",
+    "ko": "버전 %1 다운로드 및 검증이 완료되었습니다. 설치가 끝나면 Agent Signal Bar가 다시 열립니다.",
+    "es": "La versión %1 se ha descargado y verificado. Agent Signal Bar se volverá a abrir tras la instalación.",
+    "fr": "La version %1 a été téléchargée et vérifiée. Agent Signal Bar se relancera après l’installation.",
+    "de": "Version %1 wurde heruntergeladen und überprüft. Agent Signal Bar wird nach der Installation wieder geöffnet.",
+    "pt": "A versão %1 foi baixada e verificada. O Agent Signal Bar será reaberto após a instalação."
+  },
+  "Some quota information is unavailable. Refresh to try again.": {
+    "zh-Hant": "部分額度資訊暫時無法取得。請重新整理再試一次。",
+    "ja": "一部の利用枠情報を取得できません。更新してもう一度お試しください。",
+    "ko": "일부 한도 정보를 가져올 수 없습니다. 새로고침 후 다시 시도하세요.",
+    "es": "Parte de la información sobre la cuota no está disponible. Actualiza para volver a intentarlo.",
+    "fr": "Certaines informations sur le quota sont indisponibles. Actualisez pour réessayer.",
+    "de": "Einige Kontingentdaten sind nicht verfügbar. Aktualisieren Sie die Ansicht, um es erneut zu versuchen.",
+    "pt": "Algumas informações sobre a cota estão indisponíveis. Atualize para tentar novamente."
+  },
+  "No quota details available": {
+    "zh-Hant": "暫無額度明細",
+    "ja": "利用枠の詳細はありません",
+    "ko": "한도 세부 정보 없음",
+    "es": "No hay detalles de la cuota",
+    "fr": "Aucun détail sur le quota",
+    "de": "Keine Details zum Kontingent verfügbar",
+    "pt": "Sem detalhes da cota"
+  },
+  "Remaining balance unavailable": {
+    "zh-Hant": "無法取得餘額",
+    "ja": "残高を取得できません",
+    "ko": "잔액을 확인할 수 없음",
+    "es": "Saldo restante no disponible",
+    "fr": "Solde restant indisponible",
+    "de": "Restguthaben nicht verfügbar",
+    "pt": "Saldo restante indisponível"
+  }
+}

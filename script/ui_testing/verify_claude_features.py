@@ -61,10 +61,10 @@ for case in ['clean-no-login', 'cli', 'automatic-cli', 'cli-login-required', 'we
     source = 'automatic' if case == 'automatic-cli' else ('web' if case == 'web-disabled' else ('cli' if case.startswith('cli') else 'oauth'))
     command = ['/usr/bin/sandbox-exec', '-f', str(isolation), str(app / 'Contents/MacOS/AgentSignalLight'),
         '-settingsPreferenceDefaultsVersion', '1', '-codexOpenAICookieMode', 'off', '-codexUsageDataSource', 'oauth-api',
-        '-claude.credentialConsent', 'NO', '-claude.providerSource', source, '-claude.cliFallback', 'YES',
-        '-claude.cliBackground', 'YES', '-claude.webEnabled', 'NO', '-claude.executablePath', str(cli),
-        '-isFloatingSignalSoundEnabled', 'NO', '-isFloatingSignalEnabled', 'YES',
-        '-isFloatingSignalQuotaBadgeEnabled', 'YES', '-isFloatingSignalTokenBadgeEnabled', 'YES', '-appLanguage', 'en']
+        '-claude.credentialConsent', '<false/>', '-claude.providerSource', source, '-claude.cliFallback', '<true/>',
+        '-claude.cliBackground', '<true/>', '-claude.webEnabled', '<false/>', '-claude.executablePath', str(cli),
+        '-isFloatingSignalSoundEnabled', '<false/>', '-isFloatingSignalEnabled', '<true/>',
+        '-isFloatingSignalQuotaBadgeEnabled', '<true/>', '-isFloatingSignalTokenBadgeEnabled', '<true/>', '-appLanguage', 'en']
     with (profile / 'runtime.log').open('w') as log:
         process = subprocess.Popen(command, env=env, stdout=log, stderr=log)
         def observe(label, predicate):

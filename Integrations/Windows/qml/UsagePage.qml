@@ -61,7 +61,7 @@ SettingsPage {
         headerAccessory: AsbButton {
             icon: "refresh"
             implicitWidth: 28
-            enabled: page.codexLive !== null && !page.codexLive.fetching
+            enabled: !App.paused && page.codexLive !== null && !page.codexLive.fetching
             onClicked: App.refreshQuota("codex")
         }
         RowLayout {
@@ -174,19 +174,19 @@ SettingsPage {
                 enabled: cookieField.text.length > 0
                 onClicked: {
                     cookieError.visible = !App.setCodexCookie(cookieField.text)
-                    cookieField.clear()
+                    if (!cookieError.visible) cookieField.clear()
                 }
             }
             AsbButton {
                 visible: page.codexLive !== null && page.codexLive.hasCookie
                 text: Theme.t("清除", "Clear")
-                onClicked: App.setCodexCookie("")
+                onClicked: cookieError.visible = !App.setCodexCookie("")
             }
         }
         AsbText {
             id: cookieError
             visible: false
-            text: Theme.t("没有找到可用的 Cookie。", "No usable cookie found.")
+            text: Theme.t("无法保存或清除 Cookie。请检查输入和存储权限。", "Could not save or clear the cookie. Check the input and storage permissions.")
             caption: true
             color: Theme.toneForeground("caution")
         }
@@ -231,28 +231,30 @@ SettingsPage {
             text: page.codexLive ? page.codexLive.credits : ""
             caption: true
             secondary: true
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            wrapMode: Text.Wrap
+            elide: Text.ElideNone
         }
     }
 
     AsbSection {
         visible: !page.claude && page.codexLive !== null && page.codexLive.resetCredits.title !== undefined
         title: Theme.t("限额重置额度", "Limit Reset Credits")
-        RowLayout {
-            Layout.fillWidth: true
-            AsbText { text: page.codexLive ? (page.codexLive.resetCredits.title || "") : ""; strong: true; Layout.fillWidth: true }
-            Icon { name: "clock"; size: 12; color: Theme.secondary }
-            AsbText { text: page.codexLive ? (page.codexLive.resetCredits.detail || "") : ""; caption: true; secondary: true }
+        ResetCreditsLine {
+            title: page.codexLive ? (page.codexLive.resetCredits.title || "") : ""
+            detail: page.codexLive ? (page.codexLive.resetCredits.detail || "") : ""
         }
     }
 
     // Live Claude quota (ClaudeUsageSettingsView): consent first, then OAuth or a claude.ai session.
     AsbSection {
         visible: page.claude && page.claudeLive !== null
-        title: Theme.t("Claude 额度", "Claude Quota")
+        title: Theme.t("Claude 额度", "Claude quota")
         headerAccessory: AsbButton {
             icon: "refresh"
             implicitWidth: 28
-            enabled: page.claudeLive !== null && !page.claudeLive.fetching
+            enabled: !App.paused && page.claudeLive !== null && !page.claudeLive.fetching
             onClicked: App.refreshQuota("claude")
         }
         ColumnLayout {
@@ -298,19 +300,19 @@ SettingsPage {
                 enabled: sessionField.text.length > 0
                 onClicked: {
                     sessionError.visible = !App.setClaudeSession(sessionField.text)
-                    sessionField.clear()
+                    if (!sessionError.visible) sessionField.clear()
                 }
             }
             AsbButton {
                 visible: page.claudeLive !== null && page.claudeLive.hasSession
                 text: Theme.t("清除", "Clear")
-                onClicked: App.setClaudeSession("")
+                onClicked: sessionError.visible = !App.setClaudeSession("")
             }
         }
         AsbText {
             id: sessionError
             visible: false
-            text: Theme.t("没有找到有效的 sessionKey。", "No valid sessionKey found.")
+            text: Theme.t("无法保存或清除 sessionKey。请检查输入和存储权限。", "Could not save or clear the sessionKey. Check the input and storage permissions.")
             caption: true
             color: Theme.toneForeground("caution")
         }
@@ -363,6 +365,10 @@ SettingsPage {
                 text: modelData
                 caption: true
                 secondary: true
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
             }
         }
         AsbButton {
@@ -377,12 +383,13 @@ SettingsPage {
         property var windows: []
         visible: windows.length > 0
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         spacing: Theme.s
         Repeater {
             model: parent.windows
             Rectangle {
                 required property var modelData
-                width: (parent.width - Theme.s) / 2
+                width: Math.max(0, Math.floor((parent.width - Theme.s) / 2))
                 implicitHeight: tileColumn.implicitHeight + 16
                 radius: Theme.radiusControl
                 color: Theme.insetTile
@@ -390,16 +397,28 @@ SettingsPage {
                     id: tileColumn
                     x: 9
                     y: 8
-                    width: parent.width - 18
+                    width: Math.max(0, parent.width - 18)
                     spacing: 2
                     AsbText {
-                        text: modelData.title + " · " + modelData.valueText
+                        text: modelData.title + (modelData.valueText ? " · " + modelData.valueText : "")
                         strong: true
-                        color: Theme.toneForeground(Theme.toneForRemaining(modelData.remaining))
-                        elide: Text.ElideRight
+                        color: modelData.remaining < 0 ? Theme.secondary : Theme.toneForeground(Theme.toneForRemaining(modelData.remaining))
+                        // The remaining percentage can be the last word. Grow
+                        // the tile to fit long translations at narrow widths.
+                        elide: Text.ElideNone
+                        wrapMode: Text.Wrap
+                        Layout.minimumWidth: 0
                         Layout.fillWidth: true
                     }
-                    AsbText { text: modelData.reset; caption: true; secondary: true; Layout.fillWidth: true }
+                    AsbText {
+                        text: modelData.reset
+                        caption: true
+                        secondary: true
+                        elide: Text.ElideNone
+                        wrapMode: Text.Wrap
+                        Layout.minimumWidth: 0
+                        Layout.fillWidth: true
+                    }
                 }
             }
         }
@@ -483,7 +502,7 @@ SettingsPage {
                         width: parent.width - 18
                         spacing: 2
                         AsbText {
-                            text: modelData.title + Theme.t(" · 剩余 ", " · ") + modelData.remaining + "%" + Theme.t("", " left")
+                            text: modelData.title + " · " + Theme.t("剩余 %1", "%1 left").arg(modelData.remaining + "%")
                             strong: true
                         }
                         AsbText { text: modelData.reset; caption: true; secondary: true; Layout.fillWidth: true }
@@ -496,11 +515,9 @@ SettingsPage {
     AsbSection {
         visible: !page.claude && page.codexLive === null
         title: Theme.t("限额重置额度", "Limit Reset Credits")
-        RowLayout {
-            Layout.fillWidth: true
-            AsbText { text: Theme.t("0 次可用", "0 available"); strong: true; Layout.fillWidth: true }
-            Icon { name: "clock"; size: 12; color: Theme.secondary }
-            AsbText { text: page.account.resetCreditsDetail; caption: true; secondary: true }
+        ResetCreditsLine {
+            title: Theme.t("0 次可用", "0 available")
+            detail: page.account.resetCreditsDetail
         }
     }
 
@@ -512,7 +529,7 @@ SettingsPage {
             visible: App.liveData
             icon: "refresh"
             implicitWidth: 28
-            enabled: page.usage !== null && !page.usage.scanning
+            enabled: !App.paused && page.usage !== null && !page.usage.scanning
             onClicked: App.refreshUsage()
         }
         AsbText {
@@ -527,7 +544,7 @@ SettingsPage {
         }
         RowLayout {
             spacing: 5
-            Icon { name: page.usage && page.usage.ready && !page.usage.scanning ? "check" : "refresh"; size: 12; color: Theme.secondary }
+            Icon { name: page.usage && page.usage.ready && !page.usage.readFailed && !page.usage.scanning ? "check" : "refresh"; size: 12; color: Theme.secondary }
             AsbText { text: page.usage ? page.usage.scan : ""; caption: true; secondary: true }
         }
         AsbText {
@@ -626,7 +643,8 @@ SettingsPage {
                     AsbText { text: modelData.cost; strong: true }
                 }
                 AsbText {
-                    text: modelData.sessions + Theme.t(" 个会话 · ", " sessions · ") + modelData.tokens + Theme.t(" token", " tokens")
+                    text: Theme.sessionCountText(modelData.sessions) + " · " + modelData.tokens
+                          + Theme.t(" token", modelData.tokens === "1" ? " token" : " tokens")
                     caption: true
                     secondary: true
                 }

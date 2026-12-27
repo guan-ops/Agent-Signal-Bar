@@ -12,6 +12,63 @@ final class TokenActivityPresentationTests: XCTestCase {
         Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 60 * 60)
     }
 
+    func testChartArrowSelectionIsBoundedAndSurvivesMissingDays() {
+        let days = [2, 6, 7]
+        let step = TokenChartNavigation<Int>.neighbor
+        XCTAssertNil(step([], nil, true))
+        XCTAssertEqual(step(days, nil, true), 2)
+        XCTAssertEqual(step(days, nil, false), 7)
+        XCTAssertEqual(step(days, 2, true), 6)
+        XCTAssertEqual(step(days, 7, false), 6)
+        XCTAssertEqual(step(days, 2, false), 2)
+        XCTAssertEqual(step(days, 7, true), 7)
+        XCTAssertEqual(step(days, 1, false), 7)
+    }
+
+    func testStackedBarsKeepTheirTotalHeightWithManySmallModels() {
+        for counts in [[1_200], [399, 399, 399, 1, 1, 1], [1000] + Array(repeating: 1, count: 23),
+                       [1000] + Array(repeating: 1, count: 18), Array(repeating: 1, count: 100)] {
+            for height: CGFloat in [5, 12, 12.33, 44] {
+                let slices = UsageTokenBarLayout.heights(tokens: counts, barHeight: height)
+                XCTAssertEqual(slices.count, counts.count)
+                XCTAssertEqual(slices.reduce(0, +), height, accuracy: 0.000_001)
+                XCTAssertTrue(slices.allSatisfy { $0.isFinite && $0 > 0 })
+                XCTAssertEqual(slices.max(), slices.first)
+            }
+        }
+        XCTAssertEqual(UsageTokenBarLayout.heights(tokens: [0, 0], barHeight: 12), [0, 0])
+        XCTAssertEqual(UsageTokenBarLayout.heights(tokens: [1, 0, 3], barHeight: 44), [11, 0, 33])
+    }
+
+    func testClaudeChartMergesCostsAndModesWithoutLosingUnpricedRows() throws {
+        let day = CostUsageLocalDay.key(from: now)
+        let model = "claude-sonnet-4-6"
+        let first = CostUsageDailyReport.Entry(
+            date: day, inputTokens: 300, outputTokens: 100, totalTokens: 400,
+            costUSD: 1.23, modelsUsed: [model], modelBreakdowns: [
+                .init(modelName: model, costUSD: 1.23, totalTokens: 400,
+                      standardCostUSD: 0.45, priorityCostUSD: 0.78, standardTokens: 250, priorityTokens: 150)
+            ])
+        let second = CostUsageDailyReport.Entry(
+            date: day, inputTokens: 30, outputTokens: 0, totalTokens: 30, costUSD: nil,
+            modelsUsed: [model], modelBreakdowns: [
+                .init(modelName: model, costUSD: nil, totalTokens: 30, standardTokens: 30)
+            ])
+        let summary = ClaudeHistorySummary(days: [first, second], updatedAt: now, now: now)
+        let chart = try XCTUnwrap(summary.chartDays.last)
+        XCTAssertEqual(chart.totalTokens, 430)
+        XCTAssertEqual(chart.modelTokenTotals[model], 430)
+        XCTAssertEqual(chart.modelEstimatedCostTotals[model], 1.23)
+        XCTAssertEqual(chart.modelPriorityEstimatedCostTotals[model], 0.78)
+        XCTAssertEqual(chart.modelStandardEstimatedCostTotals[model], 0.45)
+        XCTAssertEqual(chart.modelPriorityTokenTotals[model], 150)
+        XCTAssertEqual(chart.modelStandardTokenTotals[model], 280)
+        XCTAssertEqual(chart.modelStandardUnpricedTokenTotals?[model], 30)
+        XCTAssertEqual(chart.modelUnpricedTokenTotals?[model], 30)
+        XCTAssertTrue(chart.costIsPartial)
+        XCTAssertEqual(MenuUsageSummaryView.activityDay(for: first)?.modelEstimatedCostTotals[model], 1.23)
+    }
+
     func testPartialCostSurvivesSnapshotAndRespectsSelectedPeriod() async throws {
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now)!
         let partial = CodexTokenActivityDay(day: yesterday, totalTokens: 303_000,
@@ -133,6 +190,20 @@ final class TokenActivityPresentationTests: XCTestCase {
         XCTAssertEqual(fixture.model.tokenActivityDisplayTotal(for: .today, now: now), 130)
         XCTAssertEqual(fixture.model.tokenActivityDays.map(\.totalTokens), [100])
         XCTAssertEqual(fixture.model.tokenActivityEstimatedCost(for: .today, now: now), 0.01)
+        XCTAssertTrue(fixture.model.tokenActivityCostIsPartial(for: .today, now: now))
+        XCTAssertTrue(fixture.model.floatingUsageCostText(for: .last30Days).contains("≥"))
+    }
+
+    func testYesterdaysPendingUsageDoesNotMarkTodaysCostAsPartial() throws {
+        let fixture = try makeFixture(scanner: PresentationTokenScanner(result: .init(days: [], watermarks: [])),
+            history: [.init(day: now, totalTokens: 100, estimatedCostUSD: 0.01)]) { _ in }
+        defer { fixture.cleanUp() }
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: now))
+        fixture.model.updateLatestAgentTokenUsage(
+            AgentTokenUsage(totalTokens: 23), sessionID: "previous-day", updatedAt: yesterday
+        )
+        XCTAssertFalse(fixture.model.tokenActivityCostIsPartial(for: .today, now: now))
+        XCTAssertTrue(fixture.model.tokenActivityCostIsPartial(for: .last30Days, now: now))
     }
 
     func testPartialScanPublishesTrustedHistoryAndRetainsExcludedLiveUsage() async throws {
@@ -222,6 +293,9 @@ final class TokenActivityPresentationTests: XCTestCase {
         fixture.model.refreshTokenActivityIfNeeded(force: true)
         let didStart = await Task.detached { scanner.waitUntilStarted() }.value
         XCTAssertTrue(didStart)
+        XCTAssertEqual(fixture.model.tokenActivityTotal(for: .today, now: now), 100)
+        XCTAssertNil(fixture.model.tokenActivityDisplayTotal(for: .today, now: now))
+        XCTAssertNil(fixture.model.tokenActivityDisplayTotal(for: .last30Days, now: now))
         fixture.model.updateLatestAgentTokenUsage(
             AgentTokenUsage(totalTokens: 150), sessionID: "session", updatedAt: now,
             observationCursor: cursor(offset: 20)
@@ -414,7 +488,7 @@ final class TokenActivityPresentationTests: XCTestCase {
     }
 
     func testLegacyCompleteSourceProofSurvivesDisplayCacheMigration() async throws {
-        for legacyVersion in [24, 25, 26] {
+        for legacyVersion in [24, 25, 26, 27] {
             let applied = expectation(description: "legacy fully proven cursor reconciles after relaunch")
             let scanner = PresentationTokenScanner(result: CodexTokenActivityScanResult(
                 days: [CodexTokenActivityDay(day: now, totalTokens: 100)],
@@ -524,6 +598,48 @@ final class TokenActivityPresentationTests: XCTestCase {
         XCTAssertEqual(scanner.scanCount, 2)
     }
 
+    func testFileChangeAndLiveCounterInEitherOrderDoNotWaitForFailureBackoff() async throws {
+        for counterFirst in [true, false] {
+            let clock = ProgressTestClock(now)
+            let scanner = PresentationTokenScanner(
+                result: .init(days: [.init(day: now, totalTokens: 100, estimatedCostUSD: 0.01)], watermarks: []),
+                next: .init(days: [.init(day: now, totalTokens: 123, estimatedCostUSD: 0.02)],
+                            watermarks: [watermark(offset: 10, total: 23)]))
+            let fixture = try makeFixture(scanner: scanner, clock: { clock.now }) { _ in }
+            defer { fixture.cleanUp() }
+            let model = fixture.model
+            model.refreshTokenActivityIfNeeded(force: true)
+            for _ in 0..<200 where model.isTokenActivityLoading { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(scanner.scanCount, 1)
+            if !counterFirst { model.codexHistoryFilesChanged() }
+            model.updateLatestAgentTokenUsage(.init(totalTokens: 23), sessionID: "session",
+                updatedAt: clock.now, observationCursor: cursor(offset: 10))
+            if counterFirst { model.codexHistoryFilesChanged() }
+            XCTAssertEqual(model.tokenActivityDisplayTotal(for: .today), 123)
+            XCTAssertTrue(model.tokenActivityCostIsPartial(for: .today))
+            for _ in 0..<150 where scanner.scanCount < 2 || model.isTokenActivityLoading {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(scanner.scanCount, 2)
+            XCTAssertEqual(model.tokenActivityDisplayTotal(for: .today), 123)
+            XCTAssertEqual(model.tokenActivityEstimatedCost(for: .today), 0.02)
+            XCTAssertFalse(model.tokenActivityCostIsPartial(for: .today))
+        }
+    }
+
+    func testHistoryNotificationsRespectAnActualReadFailureBackoff() async throws {
+        let scanner = PresentationTokenScanner(result: .init(days: [], watermarks: [], isComplete: false))
+        let fixture = try makeFixture(scanner: scanner) { _ in }
+        defer { fixture.cleanUp() }
+        fixture.model.refreshTokenActivityIfNeeded(force: true)
+        for _ in 0..<200 where fixture.model.isTokenActivityLoading { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(scanner.scanCount, 2)
+        for _ in 0..<20 { fixture.model.codexHistoryFilesChanged() }
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(scanner.scanCount, 2)
+        XCTAssertNil(fixture.model.tokenActivityDisplayTotal(for: .today))
+    }
+
     func testNewLiveUsageUsesNormalIntervalAfterCompletion() async throws {
         let applied = expectation(description: "first applied")
         let clock = ProgressTestClock(now)
@@ -587,6 +703,7 @@ final class TokenActivityPresentationTests: XCTestCase {
 
 private final class PresentationTokenScanner: CodexTokenActivityScanning, @unchecked Sendable {
     let result: CodexTokenActivityScanResult
+    private let next: CodexTokenActivityScanResult?
     private let blocksFirstScan: Bool
     private let started = DispatchSemaphore(value: 0)
     private let gate = DispatchSemaphore(value: 0)
@@ -594,8 +711,9 @@ private final class PresentationTokenScanner: CodexTokenActivityScanning, @unche
     private var count = 0
     var scanCount: Int { lock.withLock { count } }
 
-    init(result: CodexTokenActivityScanResult, blocksFirstScan: Bool = false) {
+    init(result: CodexTokenActivityScanResult, next: CodexTokenActivityScanResult? = nil, blocksFirstScan: Bool = false) {
         self.result = result
+        self.next = next
         self.blocksFirstScan = blocksFirstScan
     }
 
@@ -607,7 +725,7 @@ private final class PresentationTokenScanner: CodexTokenActivityScanning, @unche
         let ordinal = lock.withLock { count += 1; return count }
         started.signal()
         if blocksFirstScan && ordinal == 1 { gate.wait() }
-        return result
+        return ordinal == 1 ? result : next ?? result
     }
     func waitUntilStarted() -> Bool { started.wait(timeout: .now() + 2) == .success }
     func release() { gate.signal() }

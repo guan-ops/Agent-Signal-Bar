@@ -18,6 +18,7 @@
 #include <QUrlQuery>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace asb::quota {
 namespace {
@@ -40,6 +41,24 @@ std::optional<double> number(const QJsonValue &value) { // a JSON number, not a 
     return value.isDouble() && std::isfinite(value.toDouble()) ? std::optional<double>(value.toDouble()) : std::nullopt;
 }
 
+bool present(const QJsonValue &value) { return !value.isUndefined() && !value.isNull(); }
+
+std::optional<double> nonnegative(const QJsonValue &value) {
+    const auto n = number(value);
+    return n && *n >= 0 ? n : std::nullopt;
+}
+
+std::optional<double> cents(const QJsonValue &value) {
+    if (const auto n = nonnegative(value)) return *n / 100;
+    return std::nullopt;
+}
+
+QString billingCurrency(const QJsonValue &value) {
+    static const QRegularExpression code("^[A-Za-z]{3}$");
+    const QString raw = value.toString().trimmed();
+    return code.match(raw).hasMatch() ? raw.toUpper() : QString();
+}
+
 std::optional<qint64> isoMs(const QJsonValue &value) {
     const QString text = value.toString();
     if (text.isEmpty()) return std::nullopt;
@@ -53,12 +72,15 @@ QJsonObject object(const QByteArray &body) { return QJsonDocument::fromJson(body
 std::optional<Window> codexWindow(const QJsonValue &value, const QString &id) {
     const QJsonObject w = value.toObject();
     const auto used = number(w.value("used_percent"));
-    if (!used || !w.value("reset_at").isDouble() || !w.value("limit_window_seconds").isDouble()) return std::nullopt;
+    const qint64 reset = w.value("reset_at").toInteger(-1);
+    const qint64 duration = w.value("limit_window_seconds").toInteger(-1);
+    if (!used || reset < 0 || reset > std::numeric_limits<qint64>::max() / 1000
+        || duration < 0 || duration / 60 > std::numeric_limits<int>::max()) return std::nullopt;
     Window window;
     window.id = id;
     window.usedPercent = std::clamp(*used, 0.0, 100.0);
-    window.resetsAtMs = qint64(w.value("reset_at").toDouble()) * 1000;
-    window.minutes = int(w.value("limit_window_seconds").toDouble()) / 60;
+    window.resetsAtMs = reset * 1000;
+    window.minutes = int(duration / 60);
     return window;
 }
 
@@ -74,17 +96,23 @@ std::optional<Credit> limitCredit(const QJsonObject &l) {
     auto remainingPercent = flexibleDouble(l.value("remainingPercent"));
     if (!remainingPercent) remainingPercent = flexibleDouble(l.value("remaining_percent"));
     if (!limit || *limit <= 0 || (!usedValue && !remainingPercent)) return std::nullopt;
-    const double used = usedValue ? std::max(0.0, *usedValue)
-                                  : *limit * std::clamp(100 - *remainingPercent, 0.0, 100.0) / 100;
+    if (usedValue && *usedValue < 0) return std::nullopt;
+    if (remainingPercent && (*remainingPercent < 0 || *remainingPercent > 100)) return std::nullopt;
+    const double used = usedValue ? *usedValue : *limit * ((100 - *remainingPercent) / 100);
     Credit credit;
     credit.title = QStringLiteral("Monthly credit limit");
     credit.used = used;
     credit.limit = *limit;
     credit.remaining = std::max(0.0, *limit - used);
     credit.remainingPercent = remainingPercent ? *remainingPercent : std::clamp(100 - used / *limit * 100, 0.0, 100.0);
-    auto resets = flexibleDouble(l.value("resetsAt"));
-    if (!resets) resets = flexibleDouble(l.value("resets_at"));
-    if (resets && *resets > 0) credit.resetsAtMs = qint64(*resets) * 1000;
+    const auto rawReset = present(l.value("resetsAt")) ? l.value("resetsAt") : l.value("resets_at");
+    if (present(rawReset)) {
+        const auto resets = flexibleDouble(rawReset);
+        if (resets && *resets > 0 && *resets <= 253'402'300'799.0 && std::trunc(*resets) == *resets)
+            credit.resetsAtMs = qint64(*resets) * 1000;
+        else
+            credit.invalidReset = true;
+    }
     return credit;
 }
 
@@ -141,6 +169,17 @@ HttpResponse blockingHttp(const HttpRequest &request) {
 
 // --- Codex -----------------------------------------------------------------------------------
 
+std::optional<double> CodexUsage::badgeCredits(qint64 nowMs) const {
+    if (!credits || !credits->remaining || credits->invalidReset || (credits->resetsAtMs && *credits->resetsAtMs <= nowMs))
+        return std::nullopt;
+    if (!primary && !secondary) return credits->remaining;
+    const auto exhausted = [nowMs](const std::optional<Window> &window) {
+        return window && window->usedPercent >= 100 && (!window->resetsAtMs || *window->resetsAtMs > nowMs);
+    };
+    if (*credits->remaining > 0 && (exhausted(primary) || exhausted(secondary))) return credits->remaining;
+    return std::nullopt;
+}
+
 std::optional<CodexUsage> parseCodexUsage(const QByteArray &json) {
     const QJsonObject root = object(json);
     if (root.isEmpty()) return std::nullopt;
@@ -159,7 +198,7 @@ std::optional<CodexUsage> parseCodexUsage(const QByteArray &json) {
     if (limit.isEmpty()) limit = individualLimit(root.value("spend_control").toObject());
     auto balance = flexibleDouble(root.value("credits").toObject().value("balance"));
     if (balance && *balance < 0) balance.reset();
-    if (auto credit = limitCredit(limit)) {
+    if (auto credit = limitCredit(limit); credit && (!credit->invalidReset || !balance)) {
         credit->balance = balance;
         usage.credits = credit;
     } else if (balance) {
@@ -175,12 +214,15 @@ std::optional<CodexUsage> parseCodexUsage(const QByteArray &json) {
 
 std::optional<ResetCredits> parseResetCredits(const QByteArray &json) {
     const QJsonObject root = object(json);
-    if (root.isEmpty() || !root.value("available_count").isDouble()) return std::nullopt;
+    const int count = root.value("available_count").toInt(-1);
+    if (count < 0 || !root.value("credits").isArray()) return std::nullopt;
     ResetCredits credits;
-    credits.availableCount = root.value("available_count").toInt();
+    credits.availableCount = count;
     for (const QJsonValue &value : root.value("credits").toArray()) {
         const QJsonObject c = value.toObject();
-        credits.credits.append({c.value("status").toString(), isoMs(c.value("expires_at"))});
+        const auto expiry = isoMs(c.value("expires_at"));
+        if (!c.value("status").isString() || (present(c.value("expires_at")) && !expiry)) return std::nullopt;
+        credits.credits.append({c.value("status").toString(), expiry});
     }
     return credits;
 }
@@ -302,6 +344,7 @@ CodexResult fetchCodex(const CodexOptions &options, const Http &http, qint64 now
                 probe.headers.emplaceBack("Cookie", options.cookieHeader.toUtf8());
                 probe.headers.emplaceBack("User-Agent", kUserAgent);
                 const HttpResponse response = http(probe);
+                if (response.status < 200 || response.status >= 300) continue;
                 const QString email = findEmail(QJsonDocument::fromJson(response.body).object());
                 if (!email.isEmpty()) {
                     sameUser = email.compare(credentials->email, Qt::CaseInsensitive) == 0;
@@ -417,15 +460,94 @@ std::optional<ClaudeCredentials> readClaudeCredentials(const QString &home, cons
     ClaudeCredentials c;
     c.accessToken = oauth.value("accessToken").toString().trimmed();
     if (c.accessToken.isEmpty()) return std::nullopt;
-    if (oauth.value("expiresAt").isDouble()) c.expiresAtMs = qint64(oauth.value("expiresAt").toDouble());
+    if (oauth.value("expiresAt").isDouble()) c.expiresAtMs = oauth.value("expiresAt").toInteger(0);
     c.subscriptionType = oauth.value("subscriptionType").toString();
     c.identity = QString::fromLatin1(QCryptographicHash::hash(c.accessToken.toUtf8(), QCryptographicHash::Sha256).toHex());
     return c;
 }
 
-std::optional<ClaudeUsage> parseClaudeUsage(const QByteArray &json, bool allowEmpty) {
-    const QJsonObject root = object(json);
-    if (root.isEmpty()) return std::nullopt;
+namespace {
+
+// Cloud credits are USD. They are independent of both prepaid and extra-usage billing.
+void readCloudCredits(const QJsonObject &cloud, ClaudeUsage &usage) {
+    for (const char *key : {"limit_dollars", "used_dollars", "remaining_dollars"}) {
+        const auto value = cloud.value(QLatin1String(key));
+        if (present(value) && !nonnegative(value)) return;
+    }
+    const auto lock = cloud.value("locked_reason");
+    const auto expiry = isoMs(cloud.value("resets_at"));
+    if ((present(lock) && !lock.isString()) || (present(cloud.value("resets_at")) && !expiry)) return;
+    const auto limit = nonnegative(cloud.value("limit_dollars"));
+    const auto used = nonnegative(cloud.value("used_dollars"));
+    auto remaining = nonnegative(cloud.value("remaining_dollars"));
+    if (!remaining && limit && used) remaining = std::max(0.0, *limit - *used);
+    if (!remaining || (limit && *remaining > *limit)) return;
+    usage.cloudRemaining = remaining;
+    usage.cloudLimit = limit;
+    usage.cloudUsed = used;
+    usage.cloudLocked = !lock.toString().trimmed().isEmpty();
+    usage.cloudExpiresAtMs = expiry;
+}
+
+std::optional<ResetCredits> claudeResets(const QJsonObject &inventory, qint64 nowMs) {
+    const auto grants = inventory.value("grants");
+    if (!inventory.value("eligible").toBool() || !grants.isArray() || grants.toArray().size() > 200)
+        return std::nullopt;
+    ResetCredits out;
+    bool hasValidGrant = false;
+    for (const auto &item : grants.toArray()) {
+        const auto grant = item.toObject();
+        const int left = grant.value("resets_left").toInt(-1);
+        if (!grant.value("paused").isBool() || left < 0 || left > 50) continue;
+        const auto total = grant.value("resets_total");
+        if (present(total) && total.toInt(-1) < left) continue;
+        const auto start = isoMs(grant.value("starts_at"));
+        const auto end = isoMs(grant.value("ends_at"));
+        if (present(grant.value("starts_at")) && !start) continue;
+        if (present(grant.value("ends_at")) && !end) continue;
+        if (start && end && *start >= *end) continue;
+        hasValidGrant = true;
+        if (grant.value("paused").toBool() || (start && *start > nowMs) || (end && *end <= nowMs)) continue;
+        if (out.availableCount + left > 50) return std::nullopt;
+        out.availableCount += left;
+        for (int i = 0; i < left; ++i) out.credits.append({QStringLiteral("available"), end});
+    }
+    if (!hasValidGrant && !grants.toArray().isEmpty()) return std::nullopt;
+    return out;
+}
+
+void readSubscription(const QJsonObject &root, ClaudeUsage &usage) {
+    const auto fields = root.value("subscription").isObject() ? root.value("subscription").toObject() : root;
+    const auto status = fields.value("status").toString();
+    if (!status.isEmpty() && status != "active" && status != "trialing" && status != "canceled") return;
+    const auto date = [](const QJsonValue &value) {
+        const QString raw = value.toString();
+        if (raw.size() == 10) return QDate::fromString(raw, Qt::ISODate);
+        if (const auto ms = isoMs(value)) return QDateTime::fromMSecsSinceEpoch(*ms).date();
+        return QDate();
+    };
+    // An end date takes precedence even if a stale next_charge value is also present.
+    for (const char *key : {"plan_ending_at", "plan_ending_before"}) {
+        const auto value = fields.value(QLatin1String(key));
+        if (!present(value)) continue;
+        usage.endsOn = date(value);
+        return;
+    }
+    if (status == "canceled") return;
+    for (const char *key : {"next_charge_at", "next_charge_date"}) {
+        const auto value = fields.value(QLatin1String(key));
+        if (!present(value)) continue;
+        usage.renewsOn = date(value);
+        return;
+    }
+}
+
+} // namespace
+
+std::optional<ClaudeUsage> parseClaudeUsage(const QByteArray &json, bool allowEmpty, std::optional<qint64> nowMs) {
+    const auto doc = QJsonDocument::fromJson(json);
+    const QJsonObject root = doc.object();
+    if (!doc.isObject() || root.contains("error")) return std::nullopt;
     ClaudeUsage usage;
     static const QList<QPair<QString, QString>> keys = {
         {"five_hour", "5 小时 / 5 hours"}, {"seven_day", "7 天 / 7 days"},
@@ -461,29 +583,22 @@ std::optional<ClaudeUsage> parseClaudeUsage(const QByteArray &json, bool allowEm
                             "seven_day_cowork", "cowork"}) {
         const QJsonObject row = root.value(QLatin1String(key)).toObject();
         if (row.isEmpty()) continue;
-        if (const auto used = number(row.value("utilization")); used && *used <= 100)
+        if (const auto used = nonnegative(row.value("utilization")); used && *used <= 100)
             usage.windows.append({"claude-routines", "日常任务 / Daily Routines", *used, isoMs(row.value("resets_at")),
                                   std::nullopt});
         break;
     }
     const QJsonObject extra = root.value("extra_usage").toObject();
     if (extra.value("is_enabled").toBool()) {
-        if (const auto used = number(extra.value("used_credits")); used && *used >= 0) usage.extraUsed = *used / 100;
-        if (const auto limit = number(extra.value("monthly_limit")); limit && *limit >= 0) usage.extraLimit = *limit / 100;
+        usage.extraUsed = cents(extra.value("used_credits"));
+        usage.extraLimit = cents(extra.value("monthly_limit"));
     }
-    const QString currency = extra.value("currency").toString().trimmed().toUpper();
-    if (!currency.isEmpty()) usage.extraCurrency = currency;
-    const QJsonObject cloud = root.value("iguana_necktie").toObject();
-    usage.cloudLimit = number(cloud.value("limit_dollars"));
-    usage.cloudUsed = number(cloud.value("used_dollars"));
-    usage.cloudRemaining = number(cloud.value("remaining_dollars"));
-    const QJsonObject grants = root.value("cedar_ember").toObject();
-    if (grants.value("eligible").toBool()) {
-        int left = 0;
-        for (const QJsonValue &grant : grants.value("grants").toArray()) left += grant.toObject().value("resets_left").toInt();
-        usage.resetsLeft = left;
-    }
-    if (!allowEmpty && usage.windows.isEmpty() && !usage.extraLimit && !usage.cloudLimit) return std::nullopt;
+    if (usage.extraUsed || usage.extraLimit) usage.extraCurrency = billingCurrency(extra.value("currency"));
+    readCloudCredits(root.value("iguana_necktie").toObject(), usage);
+    usage.resetCredits = claudeResets(root.value("cedar_ember").toObject(),
+                                      nowMs.value_or(QDateTime::currentMSecsSinceEpoch()));
+    if (!allowEmpty && usage.windows.isEmpty() && !usage.extraUsed && !usage.extraLimit
+        && !usage.cloudRemaining && !usage.resetCredits) return std::nullopt;
     return usage;
 }
 
@@ -532,7 +647,7 @@ ClaudeResult fetchClaudeOAuth(const ClaudeCredentials &credentials, const QStrin
         || (response.status == 403 && !response.body.contains("user:profile")))
         response = http(request(QStringLiteral("https://api.anthropic.com/api/oauth/usage"), "claude-code/" + version, 30'000));
     if (response.status < 200 || response.status > 299) return statusError(response, nowMs);
-    const auto usage = parseClaudeUsage(response.body);
+    const auto usage = parseClaudeUsage(response.body, false, nowMs);
     ClaudeResult result;
     if (!usage) {
         result.error = QStringLiteral("invalidResponse");
@@ -595,7 +710,7 @@ ClaudeResult fetchClaudeWeb(const QString &sessionKey, const QString &organizati
     if (usageResponse.status == 400 || usageResponse.status == 404 || usageResponse.status == 422)
         usageResponse = http(request("organizations/" + uuid + "/usage", 30'000));
     if (usageResponse.status < 200 || usageResponse.status > 299) return statusError(usageResponse, now);
-    const auto usage = parseClaudeUsage(usageResponse.body, true);
+    const auto usage = parseClaudeUsage(usageResponse.body, true, now);
     if (!usage) {
         result.error = QStringLiteral("invalidResponse");
         return result;
@@ -605,26 +720,37 @@ ClaudeResult fetchClaudeWeb(const QString &sessionKey, const QString &organizati
     result.usage.organization = name;
     result.usage.source = QStringLiteral("claude.ai");
     // Optional extras, 2 s each.
-    const QJsonObject account = object(http(request(QStringLiteral("account"), 2000)).body);
+    const auto optionalData = [&](const QString &path) {
+        const HttpResponse response = http(request(path, 2000));
+        if (response.status < 200 || response.status >= 300) return QJsonObject();
+        const auto data = object(response.body);
+        return data.contains("error") ? QJsonObject() : data;
+    };
+    const QJsonObject account = optionalData(QStringLiteral("account"));
     result.usage.email = account.value("email_address").toString(account.value("email").toString());
-    const QJsonObject overage = object(http(request("organizations/" + uuid + "/overage_spend_limit", 2000)).body);
-    if (overage.value("is_enabled").toBool()) {
-        if (const auto used = number(overage.value("used_credits"))) result.usage.extraUsed = *used / 100;
-        if (const auto limit = number(overage.value("monthly_credit_limit"))) result.usage.extraLimit = *limit / 100;
-        if (!overage.value("currency").toString().isEmpty()) result.usage.extraCurrency = overage.value("currency").toString().toUpper();
-    }
-    const QJsonObject prepaid = object(http(request("organizations/" + uuid + "/prepaid/credits", 2000)).body);
-    if (const auto amount = number(prepaid.value("amount"))) {
-        result.usage.prepaidBalance = *amount / 100;
-        if (!prepaid.value("currency").toString().isEmpty()) result.usage.prepaidCurrency = prepaid.value("currency").toString().toUpper();
-    }
-    const QJsonObject subscription = object(http(request("organizations/" + uuid + "/subscription_details", 2000)).body);
-    for (const char *key : {"next_charge_at", "next_charge_date", "plan_ending_at", "current_period_end"}) {
-        if (const auto at = isoMs(subscription.value(QLatin1String(key)))) {
-            result.usage.renewsAtMs = at;
-            break;
+    const QString prefix = "organizations/" + uuid + '/';
+    const QJsonObject overage = optionalData(prefix + "overage_spend_limit");
+    if (overage.value("is_enabled") == QJsonValue(false)) {
+        result.usage.extraUsed.reset();
+        result.usage.extraLimit.reset();
+    } else if (overage.value("is_enabled").toBool()) {
+        // A partial overage response must never relabel an earlier amount in a new currency.
+        const auto used = cents(overage.value("used_credits"));
+        const auto limit = cents(overage.value("monthly_credit_limit"));
+        const QString currency = billingCurrency(overage.value("currency"));
+        if ((used || limit) && !currency.isEmpty()) {
+            result.usage.extraUsed = used;
+            result.usage.extraLimit = limit;
+            result.usage.extraCurrency = currency;
         }
     }
+    const QJsonObject prepaid = optionalData(prefix + "prepaid/credits");
+    const auto currency = billingCurrency(prepaid.value("currency"));
+    if (const auto amount = cents(prepaid.value("amount")); amount && !currency.isEmpty()) {
+        result.usage.prepaidBalance = amount;
+        result.usage.prepaidCurrency = currency;
+    }
+    readSubscription(optionalData(prefix + "subscription_details"), result.usage);
     return result;
 }
 

@@ -272,7 +272,9 @@ struct ASBQuotaLine: View {
                     .lineLimit(1)
             }
             .font(compact ? .system(size: 12) : ASB.Typeface.body)
-            ASBMeter(fraction: (remainingPercent ?? 0) / 100, tone: tone, height: compact ? 5 : 6)
+            if let remainingPercent {
+                ASBMeter(fraction: remainingPercent / 100, tone: tone, height: compact ? 5 : 6)
+            }
             if let detail, !detail.isEmpty {
                 Text(detail).font(ASB.Typeface.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -290,10 +292,10 @@ struct ASBStat: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(ASB.Typeface.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(label).font(ASB.Typeface.caption).foregroundStyle(.primary.opacity(0.8)).lineLimit(1)
             Text(value).font(valueFont).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
             if let detail, !detail.isEmpty {
-                Text(detail).font(ASB.Typeface.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                Text(detail).font(ASB.Typeface.caption).foregroundStyle(.primary.opacity(0.8)).lineLimit(1).minimumScaleFactor(0.8)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

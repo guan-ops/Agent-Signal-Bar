@@ -18,6 +18,7 @@ struct DebugWindowView: View {
     @State private var selectedDebugProvider: DebugProvider = .codex
     @State private var selectedDebugFetchProvider: DebugProvider = .codex
     @State private var debugProbeLogText: String = ""
+    @State private var followsProbeResults = false
     @State private var isStatusBarLightDebugTargetEnabled = true
     @State private var isFloatingLightDebugTargetEnabled = true
     @State private var selectedLightDebugTest: LightDebugTest?
@@ -66,8 +67,11 @@ struct DebugWindowView: View {
             ))
         }
         .onChange(of: model.isDebugSettingsVisible) { _, isVisible in
-            if !isVisible && selectedSettingsTab == .debug {
-                selectedSettingsTab = .general
+            if !isVisible {
+                selectedLightDebugTest = nil
+                followsProbeResults = false
+                debugProbeLogText = ""
+                if selectedSettingsTab == .debug { selectedSettingsTab = .general }
             }
         }
     }
@@ -133,6 +137,8 @@ struct DebugWindowView: View {
                     .font(ASB.Typeface.body)
                     .foregroundStyle(isSelected ? Color.white : Color.primary)
                     .lineLimit(1)
+                    .allowsTightening(true)
+                    .minimumScaleFactor(0.82)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 9)
@@ -263,7 +269,7 @@ struct DebugWindowView: View {
         case .connections:
             return model.text("连接", "Connect")
         case .light:
-            return model.text("灯效", "Light")
+            return model.text("灯效", "Effects")
         case .debug:
             return model.text("调试", "Debug")
         case .about:
@@ -573,12 +579,14 @@ struct DebugWindowView: View {
     }
 
     private var currencyMenu: some View {
-        inlineDropdown(
+        // The picker and its scrolling list both show the ISO code and a localized name.
+        let currencyWidth: CGFloat = usesCompactLatinLayout ? 248 : settingsPickerWidth
+        return inlineDropdown(
             id: .currency,
             title: currencyTitle(model.costCurrency.preferredCode),
-            width: settingsPickerWidth
+            width: currencyWidth
         ) {
-            dropdownOptions(width: settingsPickerWidth) {
+            dropdownOptions(width: currencyWidth) {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) {
                         VStack(spacing: 0) {
@@ -586,7 +594,7 @@ struct DebugWindowView: View {
                                 dropdownOption(
                                     currencyTitle(code),
                                     isSelected: model.costCurrency.preferredCode == code,
-                                    width: settingsPickerWidth
+                                    width: currencyWidth
                                 ) {
                                     model.costCurrency.select(code)
                                 }
@@ -614,7 +622,9 @@ struct DebugWindowView: View {
         inlineDropdown(
             id: .completionSound,
             title: model.displayName(for: model.floatingSignalCompletionSound),
-            width: settingsPickerWidth
+            width: settingsPickerWidth,
+            opensUpward: true,
+            optionsHeight: dropdownOptionsHeight(optionCount: FloatingSignalCompletionSound.allCases.count)
         ) {
             dropdownOptions(width: settingsPickerWidth) {
                 ForEach(FloatingSignalCompletionSound.allCases, id: \.self) { sound in
@@ -634,7 +644,9 @@ struct DebugWindowView: View {
         inlineDropdown(
             id: .waitingSound,
             title: model.displayName(for: model.floatingSignalWaitingSound),
-            width: settingsPickerWidth
+            width: settingsPickerWidth,
+            opensUpward: true,
+            optionsHeight: dropdownOptionsHeight(optionCount: FloatingSignalWaitingSound.allCases.count)
         ) {
             dropdownOptions(width: settingsPickerWidth) {
                 ForEach(FloatingSignalWaitingSound.allCases, id: \.self) { sound in
@@ -885,8 +897,8 @@ struct DebugWindowView: View {
                     settingRow(model.text("空闲时显示其他 Agent", "Show Others While Idle")) {
                         settingsSwitch(signalLightIdleFallbackBinding)
                             .help(model.text(
-                                "已选 Agent 没在工作时，灯效暂时显示正在工作的其他 Agent",
-                                "While the selected agent is idle, the light shows another agent that is working"
+                                "已选 Agent 空闲时，灯效会临时跟随其他 Agent。用量和额度仍显示已选平台的数据。",
+                                "While the selected agent is idle, the light can follow another agent. Usage and quota stay with the selected provider."
                             ))
                     }
                 }
@@ -905,19 +917,32 @@ struct DebugWindowView: View {
             }
             .zIndex(expandedSettingsDropdown == .signalLightAgents ? 10 : 1)
 
+            // Keep running sessions pinned when there is room for the event list.
+            // Otherwise let both lists scroll below the fixed status and controls.
+            ViewThatFits(in: .vertical) {
+                activityLists(scrollTogether: false)
+                ScrollView(.vertical) {
+                    activityLists(scrollTogether: true)
+                }
+                .scrollContentBackground(.hidden)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func activityLists(scrollTogether: Bool) -> some View {
+        VStack(alignment: .leading, spacing: ASB.Space.l) {
             settingsSection(model.text("正在运行", "Running")) {
                 activitySessions
             }
-            .zIndex(0)
+            .fixedSize(horizontal: false, vertical: true)
 
             ASBSection(title: model.text("最近事件", "Recent Events")) {
-                activityEvents
-                    .frame(minHeight: 60)
+                activityEvents(scrollTogether: scrollTogether)
+                    .frame(minHeight: 60, alignment: .topLeading)
             }
-            .layoutPriority(1)
-            .zIndex(0)
         }
-        .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var visibleSignalLightAgentScopes: [SignalLightAgentScope] {
@@ -986,6 +1011,7 @@ struct DebugWindowView: View {
                                       text: model.text, tokens: model.compactTokenCountText,
                                       formatCost: { model.estimatedCostText($0, partial: $1) },
                                       provider: selectedUsagePlatform == .claude ? .claude : .codex)
+                    .id(selectedUsagePlatform)
                 CostCurrencyRateNote(store: model.costCurrency, text: model.text)
             }
         }
@@ -995,11 +1021,19 @@ struct DebugWindowView: View {
         .onChange(of: selectedUsagePlatform) { _, _ in
             refreshSelectedUsagePlatform()
         }
+        .onChange(of: model.isMonitoringPaused) { _, paused in
+            if !paused { refreshSelectedUsagePlatform() }
+        }
         .task(id: selectedUsagePlatform) {
-            guard selectedUsagePlatform == .claude else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
-                if !Task.isCancelled { claudeSupport.refresh() }
+                guard !Task.isCancelled else { return }
+                if selectedUsagePlatform == .claude {
+                    claudeSupport.refresh()
+                } else {
+                    // Keep the visible details current even without floating badges.
+                    model.refreshTokenActivityIfNeeded()
+                }
             }
         }
     }
@@ -1045,6 +1079,7 @@ struct DebugWindowView: View {
     }
 
     private func refreshSelectedUsagePlatform() {
+        guard !model.isMonitoringPaused else { return }
         guard selectedUsagePlatform == .codex else { claudeSupport.refresh(); return }
         model.refreshCodexAccounts()
         model.pollCodexRateLimitsIfNeeded(force: model.latestAgentQuota == nil)
@@ -1053,6 +1088,7 @@ struct DebugWindowView: View {
     }
 
     private func refreshSelectedUsagePlatform(force: Bool) {
+        guard !model.isMonitoringPaused else { return }
         guard selectedUsagePlatform == .codex else { claudeSupport.refresh(force: force); return }
         model.refreshCodexAccounts()
         model.pollCodexRateLimitsIfNeeded(force: force)
@@ -1084,7 +1120,7 @@ struct DebugWindowView: View {
     private var codexUsageSourceControls: some View {
         VStack(alignment: .leading, spacing: 10) {
             codexSettingsControlRow(
-                title: model.text("用量来源", "Usage Source"),
+                title: model.text("用量来源", "Usage source"),
                 subtitle: model.text(
                     "如果首选来源失败，自动模式会回退到可用来源。",
                     "Automatic mode falls back to an available source if the preferred source fails."
@@ -1356,12 +1392,22 @@ struct DebugWindowView: View {
             )
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: ASB.Space.s) {
-                    Text(model.isLightDebugModeEnabled ? model.text("调试模式", "Debug mode") : model.displayName(for: selectedSignal))
-                        .font(ASB.Typeface.title)
-                    if !model.isLightDebugModeEnabled, let following = model.signalLightFollowingText {
-                        ASBStatusPill(text: following, tone: .neutral)
+                let title = Text(model.isLightDebugModeEnabled ? model.text("调试模式", "Debug mode") : model.displayName(for: selectedSignal))
+                    .font(ASB.Typeface.title)
+                if !model.isLightDebugModeEnabled, let following = model.signalLightFollowingText {
+                    let badge = ASBStatusPill(text: following, tone: .neutral)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: ASB.Space.s) {
+                            title
+                            badge
+                        }
+                        VStack(alignment: .leading, spacing: ASB.Space.xs) {
+                            title
+                            badge
+                        }
                     }
+                } else {
+                    title
                 }
                 Text(model.isLightDebugModeEnabled
                     ? model.text("正常 Agent 灯效已暂停。", "Normal agent lighting is paused.")
@@ -1374,7 +1420,7 @@ struct DebugWindowView: View {
                 Text(model.isLightDebugModeEnabled
                     ? model.text("由灯光调试按钮驱动", "Driven by light debug controls")
                     : (updatedAt.map(activityUpdatedText) ?? model.text("等待运行", "Waiting to launch"))
-                        + " · \(summary.sessionCount) \(model.text("个会话", "sessions"))"
+                        + " · " + UsageCountText.sessions(summary.sessionCount, text: model.text)
                 )
                     .font(ASB.Typeface.caption)
                     .foregroundStyle(.secondary)
@@ -1496,19 +1542,7 @@ struct DebugWindowView: View {
                             .font(settingsSubsectionTitleFont)
                             .lineLimit(1)
 
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(presentation.availableText)
-                                .font(settingsBodyStrongFont)
-                                .lineLimit(1)
-
-                            Spacer(minLength: 8)
-
-                            Label(presentation.expirySummaryText, systemImage: "clock")
-                                .font(settingsDetailFont)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.72)
-                        }
+                        CodexResetCreditsLine(credits: presentation)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(ASB.Space.m)
@@ -1567,12 +1601,13 @@ struct DebugWindowView: View {
             if model.codexSavedAccounts.isEmpty {
                 Text(model.text("暂无保存账户", "No saved accounts"))
             } else {
-                ForEach(model.codexSavedAccounts) { account in
+                ForEach(AccountSwitchOptions.codex(model.codexSavedAccounts, compact: false),
+                        id: \.account.id) { account, title in
                     Button {
                         model.switchCodexAccount(account)
                     } label: {
                         Label(
-                            account.displayName,
+                            title,
                             systemImage: model.isActiveCodexAccount(account) ? "checkmark.circle.fill" : "person"
                         )
                     }
@@ -1632,7 +1667,7 @@ struct DebugWindowView: View {
         guard let checkedAt = model.codexProviderDetailsCheckedAt else {
             return model.text("等待刷新", "Waiting to refresh")
         }
-        return "\(model.text("更新于", "Updated")) \(checkedAt.formatted(date: .omitted, time: .shortened))"
+        return "\(model.text("更新于", "Updated")) \(model.localizedTimeString(for: checkedAt))"
     }
 
     private var codexProviderAccountText: String {
@@ -1732,9 +1767,9 @@ struct DebugWindowView: View {
 
     private func codexDetailDateText(_ date: Date) -> String {
         if Calendar.current.isDateInToday(date) {
-            return date.formatted(date: .omitted, time: .shortened)
+            return model.localizedTimeString(for: date)
         }
-        return date.formatted(date: .abbreviated, time: .shortened)
+        return model.localizedDateTimeString(for: date)
     }
 
     private func codexUsageDataSourceName(_ source: CodexUsageDataSource) -> String {
@@ -1822,9 +1857,6 @@ struct DebugWindowView: View {
 
     private func codexLocalQuotaObservationSummary(_ observation: AgentQuotaStatus) -> some View {
         let identity = model.codexQuotaIdentityPresentation(for: observation)
-        let windowSummary = model.quotaBadgeWindows(for: observation)
-            .map { model.quotaTitleLine(for: $0, quota: observation) }
-            .joined(separator: " · ")
 
         return VStack(alignment: .leading, spacing: 2) {
             Text(model.text("本地会话观察（未与账户额度合并）", "Local session observation (not merged with account quota)"))
@@ -1846,10 +1878,12 @@ struct DebugWindowView: View {
                     .truncationMode(.middle)
             }
 
-            Text(windowSummary)
-                .font(settingsDetailFont)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+            QuotaWindowTimeline(dates: [observation.primaryWindow?.resetsAt, observation.secondaryWindow?.resetsAt]) { now in
+                Text(model.quotaObservationSummary(observation, now: now))
+                    .font(settingsDetailFont)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
 
             Text(identity.context)
                 .font(settingsDetailFont)
@@ -1870,18 +1904,16 @@ struct DebugWindowView: View {
     private func quotaWindowTile(_ badgeWindow: FloatingSignalQuotaBadgeWindow, quota: AgentQuotaStatus) -> some View {
         let window = model.quotaWindow(for: badgeWindow, quota: quota)
 
-        return UsageQuotaWindowTile(language: model.appLanguage,
-                                    title: model.quotaTitleLine(for: badgeWindow, quota: quota),
-                                    reset: model.quotaResetText(for: window, badgeWindow: badgeWindow),
-                                    remainingPercent: window?.remainingPercent)
+        return QuotaWindowTimeline(dates: [window?.resetsAt]) { now in
+            let row = model.quotaWindowPresentation(for: badgeWindow, quota: quota, now: now)
+            UsageQuotaWindowTile(language: model.appLanguage, title: row.titleLine,
+                                 reset: row.detail, remainingPercent: row.remainingPercent)
+        }
     }
 
     private func quotaWindowPlaceholderTile(_ badgeWindow: FloatingSignalQuotaBadgeWindow) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(model.text(
-                "\(model.displayName(for: badgeWindow)) · 剩余 --",
-                "\(model.displayName(for: badgeWindow)) · -- remaining"
-            ))
+            Text(model.quotaTitleLine(title: model.displayName(for: badgeWindow), percentText: "--"))
             .font(settingsBodyStrongFont)
             .lineLimit(1)
             .truncationMode(.tail)
@@ -2181,7 +2213,7 @@ struct DebugWindowView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
-            Text(model.text("已用 \(usedText)", "\(usedText) used"))
+            Text(model.formattedText("已用 %1", "%1 used", usedText))
                 .font(settingsBodyStrongFont)
                 .lineLimit(1)
 
@@ -2241,39 +2273,32 @@ struct DebugWindowView: View {
         .filter(isVisibleActivitySession)
     }
 
-    private var activityEvents: some View {
+    @ViewBuilder private func activityEvents(scrollTogether: Bool) -> some View {
         let recentEvents = activityRecentEvents
+        if recentEvents.isEmpty {
+            emptyActivityRow(
+                icon: "clock",
+                title: model.text("还没有最近事件", "No recent events yet")
+            )
+        } else if scrollTogether {
+            activityEventRows(recentEvents)
+        } else {
+            ScrollView(.vertical, showsIndicators: false) {
+                RecentEventsScrollConfigurator()
+                    .frame(width: 0, height: 0)
+                activityEventRows(recentEvents)
+            }
+            .scrollContentBackground(.hidden)
+        }
+    }
 
-        return VStack(alignment: .leading, spacing: 8) {
-            if recentEvents.isEmpty {
-                emptyActivityRow(
-                    icon: "clock",
-                    title: model.text("还没有最近事件", "No recent events yet")
-                )
-            } else {
-                GeometryReader { proxy in
-                    let horizontalInset: CGFloat = 10
-                    let rowWidth = max(0, proxy.size.width - horizontalInset * 2)
-
-                    ScrollView(.vertical, showsIndicators: false) {
-                        RecentEventsScrollConfigurator()
-                            .frame(width: 0, height: 0)
-
-                        LazyVStack(alignment: .leading, spacing: 7) {
-                            ForEach(recentEvents.prefix(activityRecentEventLimit)) { event in
-                                activityEventRow(event, width: rowWidth)
-                            }
-                        }
-                        .frame(width: rowWidth, alignment: .topLeading)
-                        .padding(.horizontal, horizontalInset)
-                    }
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .scrollContentBackground(.hidden)
-                    .clipped()
-                }
+    private func activityEventRows(_ events: [RecentSignalEvent]) -> some View {
+        LazyVStack(alignment: .leading, spacing: 7) {
+            ForEach(events.prefix(activityRecentEventLimit)) { event in
+                activityEventRow(event)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, 10)
     }
 
     private var activityRecentEvents: [RecentSignalEvent] {
@@ -2298,7 +2323,7 @@ struct DebugWindowView: View {
                 settingsSwitch(statusBarEnabledBinding)
             }
 
-            settingRow(model.text("显示悬浮信号灯", "Show floating signal")) {
+            settingRow(model.text("显示悬浮信号灯", "Show Floating Signal")) {
                 settingsSwitch(floatingSignalEnabledBinding)
                     .help(model.text("在桌面上显示可拖动、可缩放的悬浮信号灯", "Show the draggable, resizable floating signal on the desktop"))
             }
@@ -2530,7 +2555,7 @@ struct DebugWindowView: View {
                 settingsSwitch(debugSettingsVisibleBinding)
                     .help(model.text(
                         "打开后会在侧边栏中显示调试页面。",
-                        "Shows a Debug page in the top settings menu."
+                        "Shows a Debug page in the settings sidebar."
                     ))
             }
         }
@@ -2575,9 +2600,10 @@ struct DebugWindowView: View {
                     settingsSwitch(debugFileLoggingEnabledBinding)
                 }
 
-                Text(model.text(
-                    "将日志写入 \(compactPath(model.debugLogFileURL.path)) 以进行调试。",
-                    "Writes logs to \(compactPath(model.debugLogFileURL.path)) for debugging."
+                Text(model.formattedText(
+                    "将日志写入 %1 以进行调试。",
+                    "Writes logs to %1 for debugging.",
+                    compactPath(model.debugLogFileURL.path)
                 ))
                 .font(settingsDetailFont)
                 .foregroundStyle(.secondary)
@@ -2587,7 +2613,11 @@ struct DebugWindowView: View {
                         options: DebugLogLevel.allCases,
                         selection: debugLogLevelBinding
                     ) { level in
-                        level.displayName
+                        switch level {
+                        case .error: model.text("错误", "Error")
+                        case .info: model.text("信息", "Info")
+                        case .verbose: model.text("详细", "Verbose")
+                        }
                     }
                 }
 
@@ -2654,7 +2684,8 @@ struct DebugWindowView: View {
     }
 
     private var debugProbeLogSection: some View {
-        settingsSection(model.text("探测日志", "Probe Logs")) {
+        let displayed = followsProbeResults ? model.debugProbeLog(provider: selectedDebugProvider.rawValue) : debugProbeLogText
+        return settingsSection(model.text("探测日志", "Probe Logs")) {
             VStack(alignment: .leading, spacing: 12) {
                 compactSegmentedControl(
                     options: DebugProvider.allCases,
@@ -2665,25 +2696,26 @@ struct DebugWindowView: View {
 
                 HStack(spacing: 8) {
                     diagnosticActionButton(model.text("获取日志", "Fetch Log"), systemImage: "arrow.clockwise") {
+                        followsProbeResults = false
                         debugProbeLogText = model.debugProbeLog(provider: selectedDebugProvider.rawValue)
                     }
 
                     diagnosticActionButton(
                         model.text("复制", "Copy"),
                         systemImage: "doc.on.doc",
-                        disabled: debugProbeLogText.isEmpty
+                        disabled: displayed.isEmpty
                     ) {
-                        model.copyDebugText(debugProbeLogText)
+                        model.copyDebugText(displayed)
                     }
 
-                    diagnosticActionButton(model.text("重新运行检测", "Rerun Detection"), systemImage: "dot.radiowaves.left.and.right") {
-                        model.refreshCodexProviderDetails(force: true)
-                        model.refreshCodexAccounts()
-                        debugProbeLogText = model.debugProbeLog(provider: selectedDebugProvider.rawValue)
+                    diagnosticActionButton(model.text("重新运行检测", "Rerun Detection"), systemImage: "dot.radiowaves.left.and.right",
+                                           disabled: model.isMonitoringPaused) {
+                        followsProbeResults = true
+                        model.rerunDebugProbe(provider: selectedDebugProvider.rawValue)
                     }
                 }
 
-                debugTextBox(debugProbeLogText.isEmpty ? model.text("尚无日志。获取后加载。", "No log yet. Fetch to load.") : debugProbeLogText, minHeight: 150)
+                debugTextBox(displayed.isEmpty ? model.text("尚无日志。获取后加载。", "No log yet. Fetch to load.") : displayed, minHeight: 150)
             }
         }
     }
@@ -2709,8 +2741,8 @@ struct DebugWindowView: View {
         settingsSection("OpenAI Cookie") {
             VStack(alignment: .leading, spacing: 12) {
                 Text(model.text(
-                    "上次 OpenAI Cookie 尝试中的 Cookie 导入和 WebKit 抓取日志。",
-                    "Cookie import and WebKit capture logs from the last OpenAI Cookie attempt."
+                    "当前 OpenAI Cookie 设置和可用性摘要。这里不会显示 Cookie 原文。",
+                    "Current OpenAI Cookie settings and availability. Cookie values are hidden."
                 ))
                 .font(settingsDetailFont)
                 .foregroundStyle(.secondary)
@@ -2923,7 +2955,7 @@ struct DebugWindowView: View {
                     }
 
                     connectionActionButton(
-                        model.text("检查连接", "Check connection"),
+                        model.text("检查连接", "Check Connection"),
                         systemImage: "antenna.radiowaves.left.and.right",
                         disabled: model.isConnectionCheckRunning
                     ) {
@@ -3024,7 +3056,8 @@ struct DebugWindowView: View {
     }
 
     private var developerInfoSettings: some View {
-        settingsSection(model.text("关于", "About")) {
+        let updateButtonWidth: CGFloat = usesCompactLatinLayout ? 224 : settingsActionButtonWidth
+        return settingsSection(model.text("关于", "About")) {
             settingRow(model.text("版本", "Version")) {
                 Text(model.releaseInfo.version)
                     .font(settingsBodyFont)
@@ -3052,7 +3085,8 @@ struct DebugWindowView: View {
                     } label: {
                         settingsActionSurface(
                             model.text("检查更新", "Check for Updates"),
-                            systemImage: "arrow.triangle.2.circlepath"
+                            systemImage: "arrow.triangle.2.circlepath",
+                            width: updateButtonWidth
                         )
                     }
                     .buttonStyle(.plain)
@@ -3063,7 +3097,8 @@ struct DebugWindowView: View {
                     } label: {
                         settingsActionSurface(
                             model.text("打开下载页面", "Open Download Page"),
-                            systemImage: "arrow.up.forward.app"
+                            systemImage: "arrow.up.forward.app",
+                            width: updateButtonWidth
                         )
                     }
                     .buttonStyle(.plain)
@@ -3775,7 +3810,8 @@ struct DebugWindowView: View {
     }
 
     private var agentScopeMenuWidth: CGFloat {
-        settingsControlWidth
+        // Auto-follow includes both the localized mode and the current client name.
+        usesCompactLatinLayout ? 304 : 204
     }
 
     private var settingsControlWidth: CGFloat {
@@ -3821,7 +3857,7 @@ struct DebugWindowView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func activityEventRow(_ event: RecentSignalEvent, width: CGFloat) -> some View {
+    private func activityEventRow(_ event: RecentSignalEvent) -> some View {
         let recentEventDotSize: CGFloat = 7
         let indicatorColumnWidth: CGFloat = 20
         let timeTrailingInset = (indicatorColumnWidth - recentEventDotSize) / 2
@@ -3846,14 +3882,14 @@ struct DebugWindowView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(event.updatedAt.formatted(date: .omitted, time: .shortened))
+            Text(model.localizedTimeString(for: event.updatedAt))
                 .font(settingsDetailFont)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
                 .frame(width: 65, alignment: .trailing)
                 .padding(.trailing, timeTrailingInset)
         }
-        .frame(width: width, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func activityIndicatorDot(color: Color, size: CGFloat, topPadding: CGFloat) -> some View {
@@ -3930,7 +3966,7 @@ struct DebugWindowView: View {
             return model.text("等待状态", "Waiting for status")
         }
 
-        return "\(model.text("更新", "Updated")) \(updatedAt.formatted(date: .omitted, time: .shortened))"
+        return "\(model.text("更新", "Updated")) \(model.localizedTimeString(for: updatedAt))"
     }
 
     private func connectionItem<Actions: View>(
@@ -4317,6 +4353,7 @@ struct DebugWindowView: View {
             get: { selectedDebugProvider },
             set: {
                 selectedDebugProvider = $0
+                followsProbeResults = false
                 debugProbeLogText = ""
             }
         )
@@ -4338,10 +4375,9 @@ struct DebugWindowView: View {
             get: { model.isLightDebugModeEnabled },
             set: { enabled in
                 if enabled {
+                    model.setLightDebugModeEnabled(true, targets: selectedLightDebugTargets)
                     if let selectedLightDebugTest {
                         applyLightDebugTest(selectedLightDebugTest)
-                    } else {
-                        model.setLightDebugModeEnabled(true, targets: selectedLightDebugTargets)
                     }
                 } else {
                     selectedLightDebugTest = nil

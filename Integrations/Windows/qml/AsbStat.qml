@@ -18,6 +18,13 @@ ColumnLayout {
     }
     AsbText {
         text: parent.value
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.preferredHeight: paintedHeight
+        wrapMode: Text.Wrap
+        elide: Text.ElideNone
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: Math.min(Theme.bodySize, parent.valueSize)
         font.pixelSize: parent.valueSize
         font.weight: Font.Bold
         font.features: { "tnum": 1 }

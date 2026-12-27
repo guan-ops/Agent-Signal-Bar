@@ -68,68 +68,58 @@ enum CostUsagePricing {
         let output: Int
     }
 
-    // Verified 2026-09-23: https://developers.openai.com/api/docs/pricing
-    // Prefer these official rates to models.dev, which can lag model launches and
-    // omit long-context tiers. These are API USD estimates, not Codex credit rates.
-    private static let codexOfficialPricingModels: Set<String> = [
-        "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
-        "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+    // Official USD per million tokens. Fast costs twice Standard at the same context length.
+    // https://developers.openai.com/api/docs/pricing.md (2026-12-24)
+    private static func standardAndFast(input: Double, cached: Double, output: Double) -> CodexPricing {
+        CodexPricing(
+            inputCostPerToken: input / 1e6,
+            outputCostPerToken: output / 1e6,
+            cacheReadInputCostPerToken: cached / 1e6,
+            displayLabel: nil,
+            thresholdTokens: self.codexPriorityInputTokenLimit,
+            inputCostPerTokenAboveThreshold: input * 2 / 1e6,
+            outputCostPerTokenAboveThreshold: output * 1.5 / 1e6,
+            cacheReadInputCostPerTokenAboveThreshold: cached * 2 / 1e6,
+            priorityInputCostPerToken: input * 2 / 1e6,
+            priorityOutputCostPerToken: output * 2 / 1e6,
+            priorityCacheReadInputCostPerToken: cached * 2 / 1e6,
+            priorityLongContextRateMultiplier: 2)
+    }
+
+    private static let codexOfficial: [String: CodexPricing] = [
+        "gpt-6.3-astra": standardAndFast(input: 8, cached: 0.4, output: 40),
+        "gpt-6.2-astra": standardAndFast(input: 8, cached: 0.4, output: 40),
+        "gpt-6.2-sol": standardAndFast(input: 2, cached: 0.1, output: 10),
+        "gpt-6.1-terra": standardAndFast(input: 1, cached: 0.05, output: 5),
+        "gpt-6.1-sol": standardAndFast(input: 2, cached: 0.1, output: 10),
+        "gpt-6-astra": standardAndFast(input: 10, cached: 1, output: 50),
+        "gpt-6-sol": standardAndFast(input: 2, cached: 0.2, output: 10),
+        "gpt-6-luna": standardAndFast(input: 0.1, cached: 0.01, output: 0.5),
+        "gpt-5.6-sol": standardAndFast(input: 5, cached: 0.5, output: 30),
+        "gpt-5.6-terra": standardAndFast(input: 2, cached: 0.2, output: 12),
+        "gpt-5.6-luna": standardAndFast(input: 0.2, cached: 0.02, output: 1.2),
     ]
 
-    private static let codex: [String: CodexPricing] = [
-        "gpt-6-astra": CodexPricing(
-            inputCostPerToken: 1e-5,
-            outputCostPerToken: 5e-5,
-            cacheReadInputCostPerToken: 1e-6,
-            displayLabel: nil,
-            thresholdTokens: 272_000,
-            inputCostPerTokenAboveThreshold: 2e-5,
-            outputCostPerTokenAboveThreshold: 7.5e-5,
-            cacheReadInputCostPerTokenAboveThreshold: 2e-6,
-            priorityInputCostPerToken: 2e-5,
-            priorityOutputCostPerToken: 1e-4,
-            priorityCacheReadInputCostPerToken: 2e-6,
-            priorityLongContextRateMultiplier: 2),
-        // Verified 2026-10-05: https://developers.openai.com/api/docs/models/gpt-6.1-sol
-        "gpt-6.1-sol": CodexPricing(
-            inputCostPerToken: 2e-6,
-            outputCostPerToken: 1e-5,
-            cacheReadInputCostPerToken: 1e-7,
-            displayLabel: nil,
-            thresholdTokens: 272_000,
-            inputCostPerTokenAboveThreshold: 4e-6,
-            outputCostPerTokenAboveThreshold: 1.5e-5,
-            cacheReadInputCostPerTokenAboveThreshold: 2e-7,
-            priorityInputCostPerToken: 4e-6,
-            priorityOutputCostPerToken: 2e-5,
-            priorityCacheReadInputCostPerToken: 2e-7,
-            priorityLongContextRateMultiplier: 2),
-        "gpt-6-sol": CodexPricing(
-            inputCostPerToken: 2e-6,
-            outputCostPerToken: 1e-5,
-            cacheReadInputCostPerToken: 2e-7,
-            displayLabel: nil,
-            thresholdTokens: 272_000,
-            inputCostPerTokenAboveThreshold: 4e-6,
-            outputCostPerTokenAboveThreshold: 1.5e-5,
-            cacheReadInputCostPerTokenAboveThreshold: 4e-7,
-            priorityInputCostPerToken: 4e-6,
-            priorityOutputCostPerToken: 2e-5,
-            priorityCacheReadInputCostPerToken: 4e-7,
-            priorityLongContextRateMultiplier: 2),
-        "gpt-6-luna": CodexPricing(
-            inputCostPerToken: 1e-7,
-            outputCostPerToken: 5e-7,
-            cacheReadInputCostPerToken: 1e-8,
-            displayLabel: nil,
-            thresholdTokens: 272_000,
-            inputCostPerTokenAboveThreshold: 2e-7,
-            outputCostPerTokenAboveThreshold: 7.5e-7,
-            cacheReadInputCostPerTokenAboveThreshold: 2e-8,
-            priorityInputCostPerToken: 2e-7,
-            priorityOutputCostPerToken: 1e-6,
-            priorityCacheReadInputCostPerToken: 2e-8,
-            priorityLongContextRateMultiplier: 2),
+    // Use the local report day, never a snapshot suffix, to select historical request rates.
+    // Boundaries and sources: docs/CODEX_MODEL_PRICING.md.
+    private static let codexHistorical: [String: CodexPricing] = [
+        "gpt-5.6-sol": standardAndFast(input: 4, cached: 0.4, output: 20),
+        "gpt-5.6-terra": standardAndFast(input: 2.5, cached: 0.25, output: 15),
+        "gpt-5.6-luna": standardAndFast(input: 1, cached: 0.1, output: 6),
+    ]
+
+    private static func officialCodexPricing(_ key: String, day: String?) -> CodexPricing? {
+        if let day, key.hasPrefix("gpt-5.6-") {
+            if key == "gpt-5.6-sol" {
+                if day >= "2026-08-21" && day < "2026-11-30" { return self.codexHistorical[key] }
+            } else if day < "2026-07-30" {
+                return self.codexHistorical[key]
+            }
+        }
+        return self.codexOfficial[key]
+    }
+
+    private static let codex: [String: CodexPricing] = codexOfficial.merging([
         "gpt-5": CodexPricing(
             inputCostPerToken: 1.25e-6,
             outputCostPerToken: 1e-5,
@@ -159,7 +149,10 @@ enum CostUsagePricing {
             inputCostPerToken: 1.25e-6,
             outputCostPerToken: 1e-5,
             cacheReadInputCostPerToken: 1.25e-7,
-            displayLabel: nil),
+            displayLabel: nil,
+            priorityInputCostPerToken: 2.5e-6,
+            priorityOutputCostPerToken: 2e-5,
+            priorityCacheReadInputCostPerToken: 2.5e-7),
         "gpt-5.1-codex": CodexPricing(
             inputCostPerToken: 1.25e-6,
             outputCostPerToken: 1e-5,
@@ -179,7 +172,10 @@ enum CostUsagePricing {
             inputCostPerToken: 1.75e-6,
             outputCostPerToken: 1.4e-5,
             cacheReadInputCostPerToken: 1.75e-7,
-            displayLabel: nil),
+            displayLabel: nil,
+            priorityInputCostPerToken: 3.5e-6,
+            priorityOutputCostPerToken: 2.8e-5,
+            priorityCacheReadInputCostPerToken: 3.5e-7),
         "gpt-5.2-codex": CodexPricing(
             inputCostPerToken: 1.75e-6,
             outputCostPerToken: 1.4e-5,
@@ -224,7 +220,11 @@ enum CostUsagePricing {
             inputCostPerToken: 3e-5,
             outputCostPerToken: 1.8e-4,
             cacheReadInputCostPerToken: nil,
-            displayLabel: nil),
+            displayLabel: nil,
+            thresholdTokens: 272_000,
+            inputCostPerTokenAboveThreshold: 6e-5,
+            outputCostPerTokenAboveThreshold: 2.7e-4,
+            cacheReadInputCostPerTokenAboveThreshold: 6e-5),
         "gpt-5.5": CodexPricing(
             inputCostPerToken: 5e-6,
             outputCostPerToken: 3e-5,
@@ -241,56 +241,24 @@ enum CostUsagePricing {
             inputCostPerToken: 3e-5,
             outputCostPerToken: 1.8e-4,
             cacheReadInputCostPerToken: nil,
-            displayLabel: nil),
-        "gpt-5.6-sol": CodexPricing(
-            inputCostPerToken: 4e-6,
-            outputCostPerToken: 2e-5,
-            cacheReadInputCostPerToken: 4e-7,
             displayLabel: nil,
             thresholdTokens: 272_000,
-            inputCostPerTokenAboveThreshold: 8e-6,
-            outputCostPerTokenAboveThreshold: 3e-5,
-            cacheReadInputCostPerTokenAboveThreshold: 8e-7,
-            priorityInputCostPerToken: 8e-6,
-            priorityOutputCostPerToken: 4e-5,
-            priorityCacheReadInputCostPerToken: 8e-7,
-            priorityLongContextRateMultiplier: 2),
-        "gpt-5.6-terra": CodexPricing(
-            inputCostPerToken: 2e-6,
-            outputCostPerToken: 1.2e-5,
-            cacheReadInputCostPerToken: 2e-7,
-            displayLabel: nil,
-            thresholdTokens: 272_000,
-            inputCostPerTokenAboveThreshold: 4e-6,
-            outputCostPerTokenAboveThreshold: 1.8e-5,
-            cacheReadInputCostPerTokenAboveThreshold: 4e-7,
-            priorityInputCostPerToken: 4e-6,
-            priorityOutputCostPerToken: 2.4e-5,
-            priorityCacheReadInputCostPerToken: 4e-7,
-            priorityLongContextRateMultiplier: 2),
-        "gpt-5.6-luna": CodexPricing(
-            inputCostPerToken: 2e-7,
-            outputCostPerToken: 1.2e-6,
-            cacheReadInputCostPerToken: 2e-8,
-            displayLabel: nil,
-            thresholdTokens: 272_000,
-            inputCostPerTokenAboveThreshold: 4e-7,
-            outputCostPerTokenAboveThreshold: 1.8e-6,
-            cacheReadInputCostPerTokenAboveThreshold: 4e-8,
-            priorityInputCostPerToken: 4e-7,
-            priorityOutputCostPerToken: 2.4e-6,
-            priorityCacheReadInputCostPerToken: 4e-8,
-            priorityLongContextRateMultiplier: 2),
-    ]
+            inputCostPerTokenAboveThreshold: 6e-5,
+            outputCostPerTokenAboveThreshold: 2.7e-4,
+            cacheReadInputCostPerTokenAboveThreshold: 6e-5),
+    ], uniquingKeysWith: { official, _ in official })
 
     static func codexBuiltInPricingFingerprint() -> String {
         var parts = [
-            "costPolicyVersion=7", // Rebuild caches with mode-specific unpriced counts alongside incomplete-request tracking.
+            "costPolicyVersion=10", // Reparse native and nested service tiers, then reprice dated requests.
             "priorityInputTokenLimit=\(self.codexPriorityInputTokenLimit)",
-            "officialPricingModels=\(self.codexOfficialPricingModels.sorted().joined(separator: ","))",
+            "officialPricingModels=\(self.codexOfficial.keys.sorted().joined(separator: ","))",
         ]
-        for model in self.codex.keys.sorted() {
-            guard let pricing = self.codex[model] else { continue }
+        let allRates = self.codex.merging(
+            Dictionary(uniqueKeysWithValues: self.codexHistorical.map { ("historical-" + $0.key, $0.value) }),
+            uniquingKeysWith: { current, _ in current })
+        for model in allRates.keys.sorted() {
+            guard let pricing = allRates[model] else { continue }
             parts.append([
                 "model=\(model)",
                 self.optionalPricingFingerprint(pricing.inputCostPerToken),
@@ -315,27 +283,59 @@ enum CostUsagePricing {
         return String(format: "%.17g", value)
     }
 
+    // https://platform.claude.com/docs/en/about-claude/pricing (2026-12-24), USD per million.
+    // Read discounts differ by model. A five-minute write costs 1.25 times input.
+    private static func claudeFlat(input: Double, read: Double, output: Double) -> ClaudePricing {
+        ClaudePricing(
+            inputCostPerToken: input / 1e6,
+            outputCostPerToken: output / 1e6,
+            cacheCreationInputCostPerToken: input * 1.25 / 1e6,
+            cacheReadInputCostPerToken: read / 1e6,
+            thresholdTokens: nil,
+            inputCostPerTokenAboveThreshold: nil,
+            outputCostPerTokenAboveThreshold: nil,
+            cacheCreationInputCostPerTokenAboveThreshold: nil,
+            cacheReadInputCostPerTokenAboveThreshold: nil)
+    }
+
+    private static let claudeOfficial: [String: ClaudePricing] = [
+        "claude-fable-5-2": claudeFlat(input: 8, read: 0.2, output: 40),
+        "claude-mythos-5-2": claudeFlat(input: 8, read: 0.2, output: 40),
+        "claude-fable-5-1": claudeFlat(input: 10, read: 0.25, output: 50),
+        "claude-mythos-5-1": claudeFlat(input: 10, read: 0.25, output: 50),
+        "claude-fable-5": claudeFlat(input: 10, read: 1, output: 50),
+        "claude-mythos-5": claudeFlat(input: 10, read: 1, output: 50),
+        "claude-opus-5-6": claudeFlat(input: 4, read: 0.2, output: 20),
+        "claude-opus-5-5": claudeFlat(input: 4, read: 0.2, output: 20),
+        "claude-opus-5": claudeFlat(input: 5, read: 0.5, output: 25),
+        "claude-sonnet-5-6": claudeFlat(input: 2, read: 0.1, output: 10),
+        "claude-sonnet-5-5": claudeFlat(input: 2, read: 0.1, output: 10),
+        "claude-sonnet-5": claudeFlat(input: 2, read: 0.2, output: 10),
+        "claude-haiku-5-5": ClaudePricing(
+            inputCostPerToken: 1e-7,
+            outputCostPerToken: 5e-7,
+            cacheCreationInputCostPerToken: 1.25e-7,
+            cacheReadInputCostPerToken: 1e-8,
+            thresholdTokens: 100_000,
+            inputCostPerTokenAboveThreshold: 5e-7,
+            outputCostPerTokenAboveThreshold: 2.5e-6,
+            cacheCreationInputCostPerTokenAboveThreshold: 6.25e-7,
+            cacheReadInputCostPerTokenAboveThreshold: 5e-8),
+    ]
+
+    private static let claudeFastModels: Set<String> = [
+        "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5",
+    ]
+
+    // Known legacy snapshots can also appear with a provider suffix such as @default.
+    private static let claudeSnapshots: [String: String] = [
+        "claude-haiku-4-5-20251001": "claude-haiku-4-5",
+        "claude-opus-4-5-20251101": "claude-opus-4-5",
+        "claude-opus-4-6-20260205": "claude-opus-4-6",
+        "claude-sonnet-4-5-20250929": "claude-sonnet-4-5",
+    ]
+
     private static let claude: [String: ClaudePricing] = [
-        "claude-fable-5": ClaudePricing(
-            inputCostPerToken: 1e-5,
-            outputCostPerToken: 5e-5,
-            cacheCreationInputCostPerToken: 1.25e-5,
-            cacheReadInputCostPerToken: 1e-6,
-            thresholdTokens: nil,
-            inputCostPerTokenAboveThreshold: nil,
-            outputCostPerTokenAboveThreshold: nil,
-            cacheCreationInputCostPerTokenAboveThreshold: nil,
-            cacheReadInputCostPerTokenAboveThreshold: nil),
-        "claude-haiku-4-5-20251001": ClaudePricing(
-            inputCostPerToken: 1e-6,
-            outputCostPerToken: 5e-6,
-            cacheCreationInputCostPerToken: 1.25e-6,
-            cacheReadInputCostPerToken: 1e-7,
-            thresholdTokens: nil,
-            inputCostPerTokenAboveThreshold: nil,
-            outputCostPerTokenAboveThreshold: nil,
-            cacheCreationInputCostPerTokenAboveThreshold: nil,
-            cacheReadInputCostPerTokenAboveThreshold: nil),
         "claude-haiku-4-5": ClaudePricing(
             inputCostPerToken: 1e-6,
             outputCostPerToken: 5e-6,
@@ -346,27 +346,7 @@ enum CostUsagePricing {
             outputCostPerTokenAboveThreshold: nil,
             cacheCreationInputCostPerTokenAboveThreshold: nil,
             cacheReadInputCostPerTokenAboveThreshold: nil),
-        "claude-opus-4-5-20251101": ClaudePricing(
-            inputCostPerToken: 5e-6,
-            outputCostPerToken: 2.5e-5,
-            cacheCreationInputCostPerToken: 6.25e-6,
-            cacheReadInputCostPerToken: 5e-7,
-            thresholdTokens: nil,
-            inputCostPerTokenAboveThreshold: nil,
-            outputCostPerTokenAboveThreshold: nil,
-            cacheCreationInputCostPerTokenAboveThreshold: nil,
-            cacheReadInputCostPerTokenAboveThreshold: nil),
         "claude-opus-4-5": ClaudePricing(
-            inputCostPerToken: 5e-6,
-            outputCostPerToken: 2.5e-5,
-            cacheCreationInputCostPerToken: 6.25e-6,
-            cacheReadInputCostPerToken: 5e-7,
-            thresholdTokens: nil,
-            inputCostPerTokenAboveThreshold: nil,
-            outputCostPerTokenAboveThreshold: nil,
-            cacheCreationInputCostPerTokenAboveThreshold: nil,
-            cacheReadInputCostPerTokenAboveThreshold: nil),
-        "claude-opus-4-6-20260205": ClaudePricing(
             inputCostPerToken: 5e-6,
             outputCostPerToken: 2.5e-5,
             cacheCreationInputCostPerToken: 6.25e-6,
@@ -426,16 +406,6 @@ enum CostUsagePricing {
             outputCostPerTokenAboveThreshold: nil,
             cacheCreationInputCostPerTokenAboveThreshold: nil,
             cacheReadInputCostPerTokenAboveThreshold: nil),
-        "claude-sonnet-4-5-20250929": ClaudePricing(
-            inputCostPerToken: 3e-6,
-            outputCostPerToken: 1.5e-5,
-            cacheCreationInputCostPerToken: 3.75e-6,
-            cacheReadInputCostPerToken: 3e-7,
-            thresholdTokens: 200_000,
-            inputCostPerTokenAboveThreshold: 6e-6,
-            outputCostPerTokenAboveThreshold: 2.25e-5,
-            cacheCreationInputCostPerTokenAboveThreshold: 7.5e-6,
-            cacheReadInputCostPerTokenAboveThreshold: 6e-7),
         "claude-opus-4-20250514": ClaudePricing(
             inputCostPerToken: 1.5e-5,
             outputCostPerToken: 7.5e-5,
@@ -505,12 +475,14 @@ enum CostUsagePricing {
             trimmed = String(trimmed.dropFirst("openai/".count))
         }
 
+        if trimmed == "gpt-5.6" { return "gpt-5.6-sol" }
         if self.codex[trimmed] != nil {
             return trimmed
         }
 
         if let datedSuffix = trimmed.range(of: #"-\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) {
             let base = String(trimmed[..<datedSuffix.lowerBound])
+            if base == "gpt-5.6" { return "gpt-5.6-sol" }
             if self.codex[base] != nil {
                 return base
             }
@@ -524,8 +496,11 @@ enum CostUsagePricing {
     }
 
     static func normalizeClaudeModel(_ raw: String) -> String {
+        // Most cached rows already carry a canonical ID or a known snapshot.
+        if self.claudeOfficial[raw] != nil || self.claude[raw] != nil { return raw }
+        if let canonical = self.claudeSnapshots[raw] { return canonical }
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("anthropic.") {
+        if trimmed.hasPrefix("anthropic.") || trimmed.hasPrefix("anthropic/") {
             trimmed = String(trimmed.dropFirst("anthropic.".count))
         }
 
@@ -538,14 +513,21 @@ enum CostUsagePricing {
             }
         }
 
-        if let vRange = trimmed.range(of: #"-v\d+:\d+$"#, options: .regularExpression) {
+        if trimmed.utf8.contains(UInt8(ascii: ":")),
+           let vRange = trimmed.range(of: #"-v\d+:\d+$"#, options: .regularExpression)
+        {
             trimmed.removeSubrange(vRange)
         }
-
-        if let baseRange = trimmed.range(of: #"-\d{8}$"#, options: .regularExpression) {
-            let base = String(trimmed[..<baseRange.lowerBound])
-            if self.claude[base] != nil {
-                return base
+        if let separator = trimmed.lastIndex(where: { $0 == "-" || $0 == "@" }) {
+            let suffix = trimmed[trimmed.index(after: separator)...]
+            let isDefault = trimmed[separator] == "@" && suffix == "default"
+            let isDate = suffix.unicodeScalars.count == 8
+                && suffix.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains)
+            if isDefault || isDate {
+                let base = String(trimmed[..<separator])
+                if self.claudeOfficial[base] != nil || self.claude[base] != nil || self.claudeSnapshots[base] != nil {
+                    return base
+                }
             }
         }
 
@@ -557,11 +539,12 @@ enum CostUsagePricing {
         inputTokens: Int,
         cachedInputTokens: Int,
         outputTokens: Int,
+        pricingDay: String? = nil,
         modelsDevCatalog: ModelsDevCatalog? = nil,
         modelsDevCacheRoot: URL? = nil) -> Double?
     {
         let key = self.normalizeCodexModel(model)
-        if self.codexOfficialPricingModels.contains(key), let pricing = self.codex[key] {
+        if let pricing = self.officialCodexPricing(key, day: pricingDay) {
             return self.codexCostUSD(
                 pricing: pricing, inputTokens: inputTokens,
                 cachedInputTokens: cachedInputTokens, outputTokens: outputTokens)
@@ -592,10 +575,16 @@ enum CostUsagePricing {
         model: String,
         inputTokens: Int,
         cachedInputTokens: Int = 0,
-        outputTokens: Int) -> Double?
+        outputTokens: Int,
+        pricingDay: String? = nil) -> Double?
     {
         let key = self.normalizeCodexModel(model)
-        guard let pricing = self.codex[key],
+        if let pricingDay, key.hasPrefix("gpt-5.6-"),
+           pricingDay < "2026-07-30" || (inputTokens > self.codexPriorityInputTokenLimit && pricingDay < "2026-08-05")
+        {
+            return nil
+        }
+        guard let pricing = self.officialCodexPricing(key, day: pricingDay) ?? self.codex[key],
               let priorityInputCostPerToken = pricing.priorityInputCostPerToken,
               let priorityOutputCostPerToken = pricing.priorityOutputCostPerToken
         else { return nil }
@@ -618,6 +607,33 @@ enum CostUsagePricing {
             inputTokens: inputTokens,
             cachedInputTokens: cachedInputTokens,
             outputTokens: outputTokens)
+    }
+
+    static func codexUltrafastCostUSD(
+        model: String,
+        inputTokens: Int,
+        cachedInputTokens: Int = 0,
+        outputTokens: Int,
+        pricingDate: Date? = nil) -> Double?
+    {
+        let key = self.normalizeCodexModel(model)
+        let multiplier: Double
+        switch key {
+        case "gpt-6-astra", "gpt-6.1-sol":
+            multiplier = 6
+        case "gpt-6.2-astra", "gpt-6.2-sol":
+            // The introductory rate ends on 2027-03-01 at 00:00 Pacific (08:00 UTC).
+            guard let pricingDate else { return nil }
+            multiplier = pricingDate.timeIntervalSince1970 < 1_803_888_000 ? 3 : 6
+        default:
+            return nil
+        }
+        guard let pricing = self.codexOfficial[key] else { return nil }
+        return self.codexCostUSD(
+            pricing: pricing,
+            inputTokens: inputTokens,
+            cachedInputTokens: cachedInputTokens,
+            outputTokens: outputTokens) * multiplier
     }
 
     private static func codexCostUSD(
@@ -681,6 +697,7 @@ enum CostUsagePricing {
         cacheCreationInputTokens: Int,
         cacheCreationInputTokens1h: Int = 0,
         outputTokens: Int,
+        isFast: Bool = false,
         pricingDate: Date? = nil,
         modelsDevCatalog: ModelsDevCatalog? = nil,
         modelsDevCacheRoot: URL? = nil) -> Double?
@@ -692,6 +709,25 @@ enum CostUsagePricing {
             cacheCreation1h: cacheCreationInputTokens1h,
             output: outputTokens)
         let key = self.normalizeClaudeModel(model)
+        // Only response usage.speed identifies Fast billing. A catalog Standard price is not a fallback.
+        if isFast {
+            if key == "claude-opus-4-8", let pricingDate,
+               (1_779_926_400..<1_795_996_800).contains(pricingDate.timeIntervalSince1970),
+               let pricing = self.claude[key]
+            {
+                // Available 2026-05-28 until removal on 2026-11-30.
+                return self.claudeCostUSD(pricing: pricing, tokens: tokens) * 2
+            }
+            guard self.claudeFastModels.contains(key), let pricing = self.claudeOfficial[key] else { return nil }
+            return self.claudeCostUSD(pricing: pricing, tokens: tokens) * 2
+        }
+        if let pricing = self.claudeOfficial[key] {
+            // Sonnet 5.5 cache reads fell from $0.20 to $0.10 per million on 2026-10-07 UTC.
+            if key == "claude-sonnet-5-5", let pricingDate, pricingDate.timeIntervalSince1970 < 1_791_331_200 {
+                return self.claudeCostUSD(pricing: self.claudeFlat(input: 2, read: 0.2, output: 10), tokens: tokens)
+            }
+            return self.claudeCostUSD(pricing: pricing, tokens: tokens)
+        }
         if let pricingDate,
            let historicalPricing = self.claudeHistoricalLongContext[key],
            let currentPricing = self.claude[key]
@@ -713,7 +749,7 @@ enum CostUsagePricing {
                 tokens: tokens)
         }
 
-        guard let pricing = self.claude[key] else { return nil }
+        guard let pricing = self.claude[self.claudeSnapshots[key] ?? key] else { return nil }
         return self.claudeCostUSD(
             pricing: pricing,
             tokens: tokens)
@@ -729,7 +765,7 @@ enum CostUsagePricing {
         let cacheCreation1h = min(max(0, tokens.cacheCreation1h), cacheCreationTotal)
         let cacheCreation5m = cacheCreationTotal - cacheCreation1h
         let usesLongContextRates = pricing.thresholdTokens.map {
-            input + cacheRead + cacheCreationTotal > $0
+            input > $0 || cacheRead > $0 - input || cacheCreationTotal > $0 - input - cacheRead
         } ?? false
         let inputRate = usesLongContextRates
             ? pricing.inputCostPerTokenAboveThreshold ?? pricing.inputCostPerToken

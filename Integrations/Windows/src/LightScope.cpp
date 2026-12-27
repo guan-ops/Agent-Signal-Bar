@@ -191,7 +191,7 @@ QString displayName(const QStringList &scopes, bool zh) {
     if (sameSet(normalized, codexCases())) return QStringLiteral("Codex");
     if (sameSet(normalized, claudeCases())) return QStringLiteral("Claude");
     if (normalized.size() == 1) return displayName(normalized.first(), zh);
-    return zh ? QStringLiteral("已选 %1 个").arg(normalized.size()) : QStringLiteral("%1 selected").arg(normalized.size());
+    return (zh ? QStringLiteral("已选 %1 个") : i18n::translate("%1 selected")).arg(normalized.size());
 }
 
 void Selector::reset() {
@@ -209,8 +209,10 @@ Selection Selector::select(const display::DisplaySnapshot &display, bool followi
         m_followed = sticky(followedScope(sessions, visibleScopes()), m_followed, sessions);
         if (m_followed) result.scopes = {*m_followed};
     } else {
+        // The Windows dropdown includes Local Script. The narrower automatic
+        // follow list must not discard an explicit selection.
         for (const QString &scope : selected)
-            if (visibleScopes().contains(scope)) result.scopes.append(scope);
+            if (selectableCases().contains(scope)) result.scopes.append(scope);
     }
 
     // signalLightIdleFallbackScope: only in manual mode, and only while no chosen agent has
@@ -243,7 +245,9 @@ Selection Selector::select(const display::DisplaySnapshot &display, bool followi
         result.updatedAt = std::max(result.updatedAt.value_or(s.updatedAt), s.updatedAt);
         if (!top || priority(s.signal) > priority(*top)) top = s.signal;
     }
-    if (top) {
+    if (display.stateReadFailed) {
+        result.aggregate = QStringLiteral("stale");
+    } else if (top) {
         result.aggregate = normalizedAggregateSignal(*top);
     } else {
         // fallbackForEmptySignalLightSessions / fallbackForEmptyDisplaySessions
@@ -256,10 +260,11 @@ Selection Selector::select(const display::DisplaySnapshot &display, bool followi
 }
 
 QString followingText(const Selection &selection, bool following, bool zh) {
-    if (selection.borrowed) return (zh ? QStringLiteral("暂时显示 ") : QStringLiteral("Showing ")) + displayName(*selection.borrowed, zh);
+    if (selection.borrowed)
+        return (zh ? QStringLiteral("暂时显示 %1") : i18n::translate("Showing %1")).arg(displayName(*selection.borrowed, zh));
     if (following) {
         if (selection.scopes.isEmpty()) return zh ? QStringLiteral("自动跟随") : i18n::translate(QStringLiteral("Auto Follow"));
-        return (zh ? QStringLiteral("自动跟随 · ") : QStringLiteral("Following ")) + displayName(selection.scopes, zh);
+        return (zh ? QStringLiteral("自动跟随 · %1") : i18n::translate("Following %1")).arg(displayName(selection.scopes, zh));
     }
     return selection.scopes.isEmpty() ? QString() : displayName(selection.scopes, zh);
 }
@@ -269,12 +274,12 @@ QString unavailableHint(const Selection &selection, const QStringList &selected,
     if (following) return {};
     if (selection.borrowed) {
         const QString name = displayName(*selection.borrowed, zh);
-        return zh ? QStringLiteral("已选 Agent 空闲，灯效暂时显示 %1 的状态；已选 Agent 开始工作后自动切回。").arg(name)
-                  : QStringLiteral("The selected agent is idle, so the light shows %1 until the selected agent starts working.").arg(name);
+        return zh ? QStringLiteral("已选 Agent 空闲，灯效暂时显示 %1。用量仍跟随已选 Agent，恢复工作后灯效会自动切回。").arg(name)
+                  : QStringLiteral("The light shows %1 while your selection is idle. Usage stays with the selected agent.").arg(name);
     }
     QStringList selectedVisible;
     for (const QString &scope : selected)
-        if (visibleScopes().contains(scope)) selectedVisible.append(scope);
+        if (selectableCases().contains(scope)) selectedVisible.append(scope);
     if (selectedVisible.isEmpty()) return {};
     const bool selectedRunning = std::any_of(visibleSessions.cbegin(), visibleSessions.cend(),
                                              [&](const SessionStatus &s) { return matchesAny(selectedVisible, s); });

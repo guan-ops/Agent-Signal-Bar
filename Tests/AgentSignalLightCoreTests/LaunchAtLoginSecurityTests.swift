@@ -120,6 +120,44 @@ final class LaunchAtLoginSecurityTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
     }
 
+    func testBootoutFailureKeepsFileAndReportsAnError() throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = try mockManager(root, service: "if [ \"$1\" = print ]; then exit 0; fi\nexit 19")
+        let original = Data("test".utf8)
+        try original.write(to: manager.plistURL)
+        XCTAssertTrue(manager.isEnabled)
+        XCTAssertThrowsError(try manager.setEnabled(false)) {
+            XCTAssertFalse($0.localizedDescription.isEmpty)
+        }
+        XCTAssertEqual(try Data(contentsOf: manager.plistURL), original)
+        XCTAssertTrue(manager.isEnabled)
+    }
+
+    func testAbsentJobIsIdempotentAndCannotDeleteADirectory() throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = try mockManager(root, service: "exit \(ESRCH)")
+        try Data("test".utf8).write(to: manager.plistURL)
+        try manager.setEnabled(false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manager.plistURL.path))
+        try manager.setEnabled(false)
+        try FileManager.default.createDirectory(at: manager.plistURL, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try manager.setEnabled(false))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manager.plistURL.path))
+    }
+
+    private func mockManager(_ root: URL, service: String) throws -> LaunchAtLoginManager {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let stub = root.appendingPathComponent("service")
+        try Data("#!/bin/sh\n\(service)\n".utf8).write(to: stub)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
+        return LaunchAtLoginManager(
+            label: "test.invalid", appURL: root.appendingPathComponent("Fixture.app"),
+            launchAgentDirectory: root, stateDirectoryURL: root, launchctlURL: stub
+        )
+    }
+
     private func temporaryRoot() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent(
             "agent-signal-launch-security-\(UUID().uuidString)",

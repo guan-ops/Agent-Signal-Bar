@@ -46,43 +46,60 @@ CodexPricing flat(double in, double out, std::optional<double> cache) {
     return {in, out, cache, none, none, none, none, none, none, none, none};
 }
 
-// Verified 2026-09-23 (https://developers.openai.com/api/docs/pricing), as on macOS.
+// Official USD per million tokens, https://developers.openai.com/api/docs/pricing.md (2026-12-24).
+CodexPricing standardAndFast(double input, double cached, double output) {
+    return tiered(input / 1e6, output / 1e6, cached / 1e6, input * 2 / 1e6, output * 1.5 / 1e6, cached * 2 / 1e6,
+                  input * 2 / 1e6, output * 2 / 1e6, cached * 2 / 1e6, 2);
+}
+
 const QHash<QString, CodexPricing> &codexTable() {
     static const QHash<QString, CodexPricing> table = {
-        {"gpt-6-astra", tiered(1e-5, 5e-5, 1e-6, 2e-5, 7.5e-5, 2e-6, 2e-5, 1e-4, 2e-6, 2)},
-        {"gpt-6.1-sol", tiered(2e-6, 1e-5, 1e-7, 4e-6, 1.5e-5, 2e-7, 4e-6, 2e-5, 2e-7, 2)},
-        {"gpt-6-sol", tiered(2e-6, 1e-5, 2e-7, 4e-6, 1.5e-5, 4e-7, 4e-6, 2e-5, 4e-7, 2)},
-        {"gpt-6-luna", tiered(1e-7, 5e-7, 1e-8, 2e-7, 7.5e-7, 2e-8, 2e-7, 1e-6, 2e-8, 2)},
+        {"gpt-6.3-astra", standardAndFast(8, 0.4, 40)},
+        {"gpt-6.2-astra", standardAndFast(8, 0.4, 40)},
+        {"gpt-6.2-sol", standardAndFast(2, 0.1, 10)},
+        {"gpt-6.1-terra", standardAndFast(1, 0.05, 5)},
+        {"gpt-6.1-sol", standardAndFast(2, 0.1, 10)},
+        {"gpt-6-astra", standardAndFast(10, 1, 50)},
+        {"gpt-6-sol", standardAndFast(2, 0.2, 10)},
+        {"gpt-6-luna", standardAndFast(0.1, 0.01, 0.5)},
+        {"gpt-5.6-sol", standardAndFast(5, 0.5, 30)},
+        {"gpt-5.6-terra", standardAndFast(2, 0.2, 12)},
+        {"gpt-5.6-luna", standardAndFast(0.2, 0.02, 1.2)},
         {"gpt-5", flat(1.25e-6, 1e-5, 1.25e-7)},
         {"gpt-5-codex", flat(1.25e-6, 1e-5, 1.25e-7)},
         {"gpt-5-mini", flat(2.5e-7, 2e-6, 2.5e-8)},
         {"gpt-5-nano", flat(5e-8, 4e-7, 5e-9)},
         {"gpt-5-pro", flat(1.5e-5, 1.2e-4, none)},
-        {"gpt-5.1", flat(1.25e-6, 1e-5, 1.25e-7)},
+        {"gpt-5.1", {1.25e-6, 1e-5, 1.25e-7, none, none, none, none, 2.5e-6, 2e-5, 2.5e-7, none}},
         {"gpt-5.1-codex", flat(1.25e-6, 1e-5, 1.25e-7)},
         {"gpt-5.1-codex-max", flat(1.25e-6, 1e-5, 1.25e-7)},
         {"gpt-5.1-codex-mini", flat(2.5e-7, 2e-6, 2.5e-8)},
-        {"gpt-5.2", flat(1.75e-6, 1.4e-5, 1.75e-7)},
+        {"gpt-5.2", {1.75e-6, 1.4e-5, 1.75e-7, none, none, none, none, 3.5e-6, 2.8e-5, 3.5e-7, none}},
         {"gpt-5.2-codex", flat(1.75e-6, 1.4e-5, 1.75e-7)},
         {"gpt-5.2-pro", flat(2.1e-5, 1.68e-4, none)},
         {"gpt-5.3-codex", flat(1.75e-6, 1.4e-5, 1.75e-7)},
         {"gpt-5.4", tiered(2.5e-6, 1.5e-5, 2.5e-7, 5e-6, 2.25e-5, 5e-7, 5e-6, 3e-5, 5e-7, none)},
         {"gpt-5.4-mini", {7.5e-7, 4.5e-6, 7.5e-8, none, none, none, none, 1.5e-6, 9e-6, 1.5e-7, none}},
         {"gpt-5.4-nano", flat(2e-7, 1.25e-6, 2e-8)},
-        {"gpt-5.4-pro", flat(3e-5, 1.8e-4, none)},
+        {"gpt-5.4-pro", {3e-5, 1.8e-4, none, 272'000, 6e-5, 2.7e-4, 6e-5, none, none, none, none}},
         {"gpt-5.5", tiered(5e-6, 3e-5, 5e-7, 1e-5, 4.5e-5, 1e-6, 1.25e-5, 7.5e-5, 1.25e-6, none)},
-        {"gpt-5.5-pro", flat(3e-5, 1.8e-4, none)},
-        {"gpt-5.6-sol", tiered(4e-6, 2e-5, 4e-7, 8e-6, 3e-5, 8e-7, 8e-6, 4e-5, 8e-7, 2)},
-        {"gpt-5.6-terra", tiered(2e-6, 1.2e-5, 2e-7, 4e-6, 1.8e-5, 4e-7, 4e-6, 2.4e-5, 4e-7, 2)},
-        {"gpt-5.6-luna", tiered(2e-7, 1.2e-6, 2e-8, 4e-7, 1.8e-6, 4e-8, 4e-7, 2.4e-6, 4e-8, 2)},
+        {"gpt-5.5-pro", {3e-5, 1.8e-4, none, 272'000, 6e-5, 2.7e-4, 6e-5, none, none, none, none}},
     };
     return table;
 }
 
-const QSet<QString> &codexOfficialModels() {
-    static const QSet<QString> models = {"gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
-                                         "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"};
-    return models;
+// A snapshot suffix identifies the model. The report day selects its historical price.
+const CodexPricing *codexRate(const QString &key, const QString &day) {
+    if (!day.isEmpty() && key.startsWith("gpt-5.6-")) {
+        static const CodexPricing solPromo = standardAndFast(4, 0.4, 20);
+        static const CodexPricing terraLaunch = standardAndFast(2.5, 0.25, 15);
+        static const CodexPricing lunaLaunch = standardAndFast(1, 0.1, 6);
+        if (key == "gpt-5.6-sol" && day >= "2026-08-21" && day < "2026-11-30") return &solPromo;
+        if (key == "gpt-5.6-terra" && day < "2026-07-30") return &terraLaunch;
+        if (key == "gpt-5.6-luna" && day < "2026-07-30") return &lunaLaunch;
+    }
+    const auto bundled = codexTable().constFind(key);
+    return bundled == codexTable().constEnd() ? nullptr : &*bundled;
 }
 
 ClaudePricing claudeFlat(double in, double out, double create, double read) {
@@ -93,9 +110,28 @@ ClaudePricing claudeLong(double in, double out, double create, double read, doub
     return {in, out, create, read, 200'000, inA, outA, createA, readA};
 }
 
+// https://platform.claude.com/docs/en/about-claude/pricing (2026-12-24).
+const QHash<QString, ClaudePricing> &claudeOfficial() {
+    static const QHash<QString, ClaudePricing> table = {
+        {"claude-fable-5-2", claudeFlat(8e-6, 4e-5, 1e-5, 2e-7)},
+        {"claude-mythos-5-2", claudeFlat(8e-6, 4e-5, 1e-5, 2e-7)},
+        {"claude-fable-5-1", claudeFlat(1e-5, 5e-5, 1.25e-5, 2.5e-7)},
+        {"claude-mythos-5-1", claudeFlat(1e-5, 5e-5, 1.25e-5, 2.5e-7)},
+        {"claude-fable-5", claudeFlat(1e-5, 5e-5, 1.25e-5, 1e-6)},
+        {"claude-mythos-5", claudeFlat(1e-5, 5e-5, 1.25e-5, 1e-6)},
+        {"claude-opus-5-6", claudeFlat(4e-6, 2e-5, 5e-6, 2e-7)},
+        {"claude-opus-5-5", claudeFlat(4e-6, 2e-5, 5e-6, 2e-7)},
+        {"claude-opus-5", claudeFlat(5e-6, 2.5e-5, 6.25e-6, 5e-7)},
+        {"claude-sonnet-5-6", claudeFlat(2e-6, 1e-5, 2.5e-6, 1e-7)},
+        {"claude-sonnet-5-5", claudeFlat(2e-6, 1e-5, 2.5e-6, 1e-7)},
+        {"claude-sonnet-5", claudeFlat(2e-6, 1e-5, 2.5e-6, 2e-7)},
+        {"claude-haiku-5-5", {1e-7, 5e-7, 1.25e-7, 1e-8, 100'000, 5e-7, 2.5e-6, 6.25e-7, 5e-8}},
+    };
+    return table;
+}
+
 const QHash<QString, ClaudePricing> &claudeTable() {
     static const QHash<QString, ClaudePricing> table = {
-        {"claude-fable-5", claudeFlat(1e-5, 5e-5, 1.25e-5, 1e-6)},
         {"claude-haiku-4-5-20251001", claudeFlat(1e-6, 5e-6, 1.25e-6, 1e-7)},
         {"claude-haiku-4-5", claudeFlat(1e-6, 5e-6, 1.25e-6, 1e-7)},
         {"claude-opus-4-5-20251101", claudeFlat(5e-6, 2.5e-5, 6.25e-6, 5e-7)},
@@ -144,7 +180,8 @@ double claudeCost(const ClaudePricing &p, qint64 inputTokens, qint64 cacheReadTo
     const qint64 creation = std::max<qint64>(0, cacheCreationTokens);
     const qint64 creation1h = std::min(std::max<qint64>(0, cacheCreation1hTokens), creation);
     const qint64 creation5m = creation - creation1h;
-    const bool longContext = p.threshold && input + cacheRead + creation > *p.threshold;
+    const bool longContext = p.threshold && (input > *p.threshold || cacheRead > *p.threshold - input
+                                               || creation > *p.threshold - input - cacheRead);
     const double inputRate = longContext ? p.inputAbove.value_or(p.input) : p.input;
     const double readRate = longContext ? p.cacheReadAbove.value_or(p.cacheRead) : p.cacheRead;
     const double createRate = longContext ? p.cacheCreationAbove.value_or(p.cacheCreation) : p.cacheCreation;
@@ -282,9 +319,11 @@ QString normalizeCodexModel(const QString &raw) {
     static const QRegularExpression dated("-\\d{4}-\\d{2}-\\d{2}$");
     QString trimmed = raw.trimmed();
     if (trimmed.startsWith("openai/")) trimmed = trimmed.mid(7);
+    if (trimmed == "gpt-5.6") return "gpt-5.6-sol";
     if (codexTable().contains(trimmed)) return trimmed;
     if (const auto m = dated.match(trimmed); m.hasMatch()) {
         const QString base = trimmed.left(m.capturedStart());
+        if (base == "gpt-5.6") return "gpt-5.6-sol";
         if (codexTable().contains(base)) return base;
     }
     return trimmed;
@@ -292,9 +331,10 @@ QString normalizeCodexModel(const QString &raw) {
 
 QString normalizeClaudeModel(const QString &raw) {
     static const QRegularExpression version("-v\\d+:\\d+$");
-    static const QRegularExpression compactDate("-\\d{8}$");
+    static const QRegularExpression compactDate("(?:[-@]\\d{8}|@default)$");
     QString trimmed = raw.trimmed();
-    if (trimmed.startsWith("anthropic.")) trimmed = trimmed.mid(10);
+    if (trimmed.startsWith("anthropic.") || trimmed.startsWith("anthropic/")) trimmed = trimmed.mid(10);
+    if (claudeOfficial().contains(trimmed)) return trimmed;
     if (trimmed.contains("claude-")) {
         const qsizetype dot = trimmed.lastIndexOf('.');
         if (dot >= 0 && trimmed.mid(dot + 1).startsWith("claude-")) trimmed = trimmed.mid(dot + 1);
@@ -302,7 +342,7 @@ QString normalizeClaudeModel(const QString &raw) {
     if (const auto m = version.match(trimmed); m.hasMatch()) trimmed = trimmed.left(m.capturedStart());
     if (const auto m = compactDate.match(trimmed); m.hasMatch()) {
         const QString base = trimmed.left(m.capturedStart());
-        if (claudeTable().contains(base)) return base;
+        if (claudeOfficial().contains(base) || claudeTable().contains(base)) return base;
     }
     return trimmed;
 }
@@ -310,30 +350,79 @@ QString normalizeClaudeModel(const QString &raw) {
 // --- Costs -----------------------------------------------------------------------------------
 
 std::optional<double> codexCostUSD(const QString &model, qint64 input, qint64 cached, qint64 output,
-                                   const ModelsDevCatalog *catalog) {
+                                   const ModelsDevCatalog *catalog, const QString &pricingDay) {
     const QString key = normalizeCodexModel(model);
-    const auto bundled = codexTable().constFind(key);
-    const bool hasBundled = bundled != codexTable().constEnd();
-    if (codexOfficialModels().contains(key) && hasBundled) return codexCost(*bundled, input, cached, output);
+    const auto *bundled = codexRate(key, pricingDay);
+    // The bundled GPT-5.6 and GPT-6 tables include both Standard and Fast long-context rates.
+    if (bundled && bundled->priorityLongContextMultiplier) return codexCost(*bundled, input, cached, output);
     if (const auto lookup = catalogLookup(catalog, "openai", model)) {
         // The bundled context tier fills in only when the catalog has no tier at all.
-        const CodexPricing *fallback = !lookup->threshold && hasBundled ? &*bundled : nullptr;
+        const CodexPricing *fallback = !lookup->threshold ? bundled : nullptr;
         CodexPricing p{lookup->input, lookup->output, lookup->cacheRead,
-                       hasBundled && bundled->threshold ? bundled->threshold : lookup->threshold,
+                       bundled && bundled->threshold ? bundled->threshold : lookup->threshold,
                        lookup->inputAbove ? lookup->inputAbove : (fallback ? fallback->inputAbove : none),
                        lookup->outputAbove ? lookup->outputAbove : (fallback ? fallback->outputAbove : none),
                        lookup->cacheReadAbove ? lookup->cacheReadAbove : (fallback ? fallback->cacheReadAbove : none),
                        none, none, none, none};
         return codexCost(p, input, cached, output);
     }
-    if (!hasBundled) return std::nullopt;
+    if (!bundled) return std::nullopt;
     return codexCost(*bundled, input, cached, output);
+}
+
+std::optional<double> codexPriorityCostUSD(const QString &model, qint64 input, qint64 cached, qint64 output,
+                                           const QString &pricingDay) {
+    const QString key = normalizeCodexModel(model);
+    const CodexPricing *rate = codexRate(key, pricingDay);
+    if (!rate || !rate->priorityInput || !rate->priorityOutput) return std::nullopt;
+    const bool longContext = input > 272'000;
+    if (!pricingDay.isEmpty() && key.startsWith("gpt-5.6-")
+        && (pricingDay < "2026-07-30" || (longContext && pricingDay < "2026-08-05")))
+        return std::nullopt;
+    if (longContext) {
+        if (!rate->priorityLongContextMultiplier) return std::nullopt;
+        return codexCost(*rate, input, cached, output) * *rate->priorityLongContextMultiplier;
+    }
+    return codexCost(flat(*rate->priorityInput, *rate->priorityOutput, rate->priorityCacheRead), input, cached, output);
+}
+
+std::optional<double> codexUltrafastCostUSD(const QString &model, qint64 input, qint64 cached, qint64 output,
+                                            std::optional<qint64> pricingDateMs) {
+    const QString key = normalizeCodexModel(model);
+    double multiplier = 6;
+    if (key == "gpt-6.2-astra" || key == "gpt-6.2-sol") {
+        // 2027-03-01 at 00:00 Pacific (08:00 UTC).
+        if (!pricingDateMs) return std::nullopt;
+        if (*pricingDateMs < 1'803'888'000'000) multiplier = 3;
+    } else if (key != "gpt-6-astra" && key != "gpt-6.1-sol") {
+        return std::nullopt;
+    }
+    const auto *rate = codexRate(key, {});
+    if (!rate) return std::nullopt;
+    return codexCost(*rate, input, cached, output) * multiplier;
 }
 
 std::optional<double> claudeCostUSD(const QString &model, qint64 input, qint64 cacheRead, qint64 cacheCreation,
                                     qint64 cacheCreation1h, qint64 output, std::optional<qint64> pricingDateMs,
-                                    const ModelsDevCatalog *catalog) {
+                                    const ModelsDevCatalog *catalog, bool isFast) {
     const QString key = normalizeClaudeModel(model);
+    const auto official = claudeOfficial().constFind(key);
+    if (isFast) {
+        static const QSet<QString> fastModels = {"claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-6",
+                                                  "claude-opus-5-5", "claude-opus-5"};
+        // Opus 4.8 Fast was available from 2026-05-28 until removal on 2026-11-30.
+        if (key == "claude-opus-4-8" && pricingDateMs && *pricingDateMs >= 1'779'926'400'000
+            && *pricingDateMs < 1'795'996'800'000)
+            return claudeCost(claudeTable().value(key), input, cacheRead, cacheCreation, cacheCreation1h, output) * 2;
+        if (official == claudeOfficial().constEnd() || !fastModels.contains(key)) return std::nullopt;
+        return claudeCost(*official, input, cacheRead, cacheCreation, cacheCreation1h, output) * 2;
+    }
+    if (official != claudeOfficial().constEnd()) {
+        ClaudePricing p = *official;
+        // Sonnet 5.5 cache reads fell from $0.20 to $0.10 per million on 2026-10-07 UTC.
+        if (key == "claude-sonnet-5-5" && pricingDateMs && *pricingDateMs < 1'791'331'200'000) p.cacheRead = 2e-7;
+        return claudeCost(p, input, cacheRead, cacheCreation, cacheCreation1h, output);
+    }
     const auto historical = claudeHistoricalLongContext().constFind(key);
     const auto current = claudeTable().constFind(key);
     if (pricingDateMs && historical != claudeHistoricalLongContext().constEnd() && current != claudeTable().constEnd()) {
@@ -355,6 +444,8 @@ std::optional<double> claudeCostUSD(const QString &model, qint64 input, qint64 c
 ModelPresentation codexModelPresentation(const QString &raw) {
     const QString model = normalizeCodexModel(raw.toLower());
     static const QHash<QString, ModelPresentation> named = {
+        {"gpt-6.3-astra", {"GPT-6.3 Astra", -5, "#5042C8"}}, {"gpt-6.2-astra", {"GPT-6.2 Astra", -4, "#9268D8"}},
+        {"gpt-6.2-sol", {"GPT-6.2 Sol", -3, "#D35D19"}}, {"gpt-6.1-terra", {"GPT-6.1 Terra", -2, "#288968"}},
         {"gpt-6.1-sol", {"GPT-6.1 Sol", -1, "#EE7430"}}, {"gpt-6-astra", {"GPT-6 Astra", 0, "#6F52F0"}},
         {"gpt-6-sol", {"GPT-6 Sol", 1, "#E85028"}},      {"gpt-6-luna", {"GPT-6 Luna", 2, "#F8D068"}},
         {"gpt-5.6-sol", {"GPT-5.6 Sol", 10, "#D56F9B"}}, {"gpt-5.6-terra", {"GPT-5.6 Terra", 11, "#6BAB73"}},

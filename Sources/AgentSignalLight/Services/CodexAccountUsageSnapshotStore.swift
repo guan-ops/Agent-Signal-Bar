@@ -275,7 +275,10 @@ final class CodexAccountUsageSnapshotStore: @unchecked Sendable {
         let work: @Sendable () -> Void = { [self] in
             var document = loadDocument()
             if let account {
-                document.snapshots.removeAll { $0.accountKey == account.accountKey }
+                document.snapshots.removeAll {
+                    $0.accountKey == account.accountKey ||
+                        (account.accountID != nil && $0.accountID == account.accountID && $0.email == account.email)
+                }
                 document.snapshots.append(account)
             }
             document.version = Self.currentVersion
@@ -851,33 +854,28 @@ final class CodexAccountUsageSnapshotStore: @unchecked Sendable {
 
 private extension CodexAccountUsageSnapshot {
     func matches(_ account: CodexCurrentAccount) -> Bool {
-        guard accountKey == account.usageSnapshotKey else { return false }
-
-        if accountID != nil || account.normalizedUsageAccountID != nil {
-            return accountID == account.normalizedUsageAccountID
-        }
-        if email != nil || account.normalizedUsageEmail != nil {
-            return email == account.normalizedUsageEmail
-        }
-        return authFingerprint == account.authFingerprint
+        matches(key: account.usageSnapshotKey, id: account.normalizedUsageAccountID,
+                owner: account.normalizedUsageEmail, fingerprint: account.authFingerprint)
     }
 
     func matches(_ account: CodexAccountProfile) -> Bool {
-        guard accountKey == account.usageSnapshotKey else { return false }
+        matches(key: account.usageSnapshotKey, id: account.normalizedUsageAccountID,
+                owner: account.normalizedUsageEmail, fingerprint: account.authFingerprint)
+    }
 
-        if accountID != nil || account.normalizedUsageAccountID != nil {
-            return accountID == account.normalizedUsageAccountID
-        }
-        if email != nil || account.normalizedUsageEmail != nil {
-            return email == account.normalizedUsageEmail
-        }
-        return authFingerprint == account.authFingerprint
+    private func matches(key: String, id: String?, owner: String?, fingerprint: String) -> Bool {
+        guard accountID == id, email == owner else { return false }
+        // Pre-fix snapshots used just the workspace ID. Require matching owner metadata too.
+        if let id, accountKey == "account:\(id)" { return true }
+        guard accountKey == key else { return false }
+        return id != nil || owner != nil || authFingerprint == fingerprint
     }
 }
 
 extension CodexCurrentAccount {
     var usageSnapshotKey: String {
         if let accountID = normalizedUsageAccountID {
+            if let email = normalizedUsageEmail { return "owner:\(accountID.utf8.count):\(accountID):\(email)" }
             return "account:\(accountID)"
         }
         if let email = normalizedUsageEmail {
@@ -898,6 +896,7 @@ extension CodexCurrentAccount {
 extension CodexAccountProfile {
     var usageSnapshotKey: String {
         if let accountID = normalizedUsageAccountID {
+            if let email = normalizedUsageEmail { return "owner:\(accountID.utf8.count):\(accountID):\(email)" }
             return "account:\(accountID)"
         }
         if let email = normalizedUsageEmail {

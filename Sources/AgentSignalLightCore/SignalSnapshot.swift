@@ -175,6 +175,15 @@ public struct AgentQuotaWindowStatus: Codable, Equatable, Sendable {
 }
 
 public struct AgentTokenUsage: Codable, Equatable, Sendable {
+    // JSONL and cached counters also pass through Double in both desktop clients.
+    package static let maxExactJSONCount = (1 << 53) - 1
+
+    package static func validatedCount(_ number: NSNumber?) -> Int? {
+        guard let number, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let count = Int(exactly: number), count >= 0, count <= maxExactJSONCount else { return nil }
+        return count
+    }
+
     public let inputTokens: Int?
     public let cachedInputTokens: Int?
     public let outputTokens: Int?
@@ -203,10 +212,8 @@ public struct AgentTokenUsage: Codable, Equatable, Sendable {
             return totalTokens
         }
 
-        let total = [inputTokens, outputTokens]
-            .compactMap { $0 }
-            .reduce(0, +)
-        return total > 0 ? total : nil
+        let (total, overflow) = (inputTokens ?? 0).addingReportingOverflow(outputTokens ?? 0)
+        return !overflow && total > 0 ? total : nil
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -271,6 +278,8 @@ public struct RecentSignalEvent: Identifiable, Equatable, Sendable {
 }
 
 public struct SignalSnapshot: Equatable, Sendable {
+    /// A read error invalidates the entire snapshot. Ordinary TTL expiry does not.
+    public let stateReadFailed: Bool
     public let aggregate: AgentSignal
     public let sessions: [SessionStatus]
     public let recentEvents: [RecentSignalEvent]
@@ -282,8 +291,10 @@ public struct SignalSnapshot: Equatable, Sendable {
         sessions: [SessionStatus],
         recentEvents: [RecentSignalEvent] = [],
         stateFileURL: URL,
-        updatedAt: Date? = nil
+        updatedAt: Date? = nil,
+        stateReadFailed: Bool = false
     ) {
+        self.stateReadFailed = stateReadFailed
         self.aggregate = aggregate
         self.sessions = sessions
         self.recentEvents = recentEvents

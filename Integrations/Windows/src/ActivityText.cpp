@@ -60,13 +60,16 @@ QString friendlyAgentName(const QString &agent, bool zh) {
 }
 
 QString friendlyEventName(const QString &raw, bool zh) {
-    if (raw.startsWith("DesktopToolCall:")) {
-        const QString tool = raw.mid(16);
-        return (zh ? QStringLiteral("正在执行步骤 ") : QStringLiteral("Running step ")) + tool;
-    }
-    if (raw.startsWith("PreToolUse:")) return (zh ? "正在执行步骤 " : "Running Step ") + raw.mid(11);
-    if (raw.startsWith("PostToolUseFailure:")) return (zh ? "工具失败 " : "Tool Failed ") + raw.mid(19);
-    if (raw.startsWith("PostToolUse:")) return (zh ? "步骤完成 " : "Step Done ") + raw.mid(12);
+    // Translate the action only. Tool names are not keys and may contain punctuation.
+    const auto toolEvent = [&](const QString &chinese, const QString &key, int prefix) {
+        const QString action = zh ? chinese : i18n::translate(key);
+        return raw.size() == prefix ? action : action + ' ' + raw.mid(prefix);
+    };
+    if (raw.startsWith("DesktopToolCall:"))
+        return toolEvent("正在执行步骤", i18n::language() == "en" ? "Running step" : "Running Step", 16);
+    if (raw.startsWith("PreToolUse:")) return toolEvent("正在执行步骤", "Running Step", 11);
+    if (raw.startsWith("PostToolUseFailure:")) return toolEvent("工具失败", "Tool Failed", 19);
+    if (raw.startsWith("PostToolUse:")) return toolEvent("步骤完成", "Step Done", 12);
     static const Names names = {
         {"ConfigChange", {"配置变化", "Config Changed"}}, {"CwdChanged", {"目录变化", "Directory Changed"}},
         {"Elicitation", {"请求输入", "Input Requested"}}, {"ElicitationResult", {"输入返回", "Input Returned"}},
@@ -102,10 +105,10 @@ QString runtimeLabel(const SessionStatus &s, bool zh) {
         return presenceOnly ? t("桌面版已开启", "Desktop app open") : t("桌面版运行中", "Desktop running");
     case display::RuntimeKind::Terminal:
         return presenceOnly ? t("终端已检测到", "Terminal detected") : t("终端运行中", "Terminal running");
-    case display::RuntimeKind::Ide:
-        if (auto detail = display::sourceDetail(s.agent, s.sessionID, s.lastEvent))
-            return presenceOnly ? t(*detail + " 已检测到", *detail + " detected") : t(*detail + " 运行中", *detail + " running");
-        return presenceOnly ? t("IDE 已检测到", "IDE detected") : t("IDE 运行中", "IDE running");
+    case display::RuntimeKind::Ide: {
+        const auto detail = display::sourceDetail(s.agent, s.sessionID, s.lastEvent).value_or(QStringLiteral("IDE"));
+        return (presenceOnly ? t("%1 已检测到", "%1 detected") : t("%1 运行中", "%1 running")).arg(detail);
+    }
     case display::RuntimeKind::Local:
         return presenceOnly ? t("本地已检测到", "Local detected") : t("本地运行中", "Local running");
     }

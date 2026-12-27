@@ -91,8 +91,7 @@ SettingsPage {
                 }
                 AsbText {
                     Layout.alignment: Qt.AlignRight
-                    text: Theme.t(runningRows.length + " 个会话",
-                                  runningRows.length === 1 ? "1 session" : runningRows.length + " sessions")
+                    text: Theme.sessionCountText(runningRows.length)
                     caption: true
                     color: Theme.tertiary
                 }
@@ -170,9 +169,24 @@ SettingsPage {
         }
         ColumnLayout {
             visible: sessionRows.length === 0
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
             spacing: 2
-            AsbText { text: Theme.t("当前没有正在工作的 Agent", "No agent is working"); secondary: true }
-            AsbText { text: Theme.t("空闲时不会点亮状态栏和悬浮信号灯。", "Idle agents do not light the tray or the floating signal."); caption: true; color: Theme.tertiary }
+            AsbText {
+                text: Theme.t("当前没有正在工作的 Agent", "No agent is working")
+                secondary: true
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+            }
+            AsbText {
+                text: Theme.t("空闲时不会点亮状态栏和悬浮信号灯。", "Idle agents do not light the tray or the floating signal.")
+                caption: true
+                color: Theme.tertiary
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+            }
         }
     }
 

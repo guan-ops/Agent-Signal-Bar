@@ -5,32 +5,36 @@ struct ClaudeEntitlementsView: View {
     @ObservedObject var model: MenuBarStatusModel
     @ObservedObject var support: ClaudeSupportModel
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 15)) { context in
+        QuotaWindowTimeline(dates: support.snapshot?.balanceDisplayDates ?? []) { now in
             if let snapshot = support.snapshot {
                 VStack(alignment: .leading, spacing: 8) {
                     if snapshot.extraUsed != nil || snapshot.extraLimit != nil {
                         Text(model.text("额外用量月预算", "Monthly extra usage budget")).fontWeight(.semibold)
-                        Text(model.claudeFloatingExtraUsageText ?? "—")
-                        if let percent = snapshot.extraRemainingPercent, let remaining = snapshot.extraRemaining {
-                            ProgressView(value: 100 - percent, total: 100)
-                            Text(model.text("预算剩余 ", "Budget remaining ") + money(remaining, snapshot.extraCurrency))
-                            Text(model.text("月初重置时间为推算，以 Claude 用量页为准。", "Calendar-month rollover is inferred; check Claude's Usage page."))
-                                .font(.caption2).foregroundStyle(.secondary)
+                        if QuotaWindowPresentation.hasReset(snapshot.extraBudgetResetAt, at: now) {
+                            Text(model.quotaAwaitingRefreshText).foregroundStyle(.secondary)
+                        } else {
+                            Text(model.claudeFloatingExtraUsageText ?? "—")
+                            if let percent = snapshot.extraRemainingPercent, let remaining = snapshot.extraRemaining {
+                                ProgressView(value: 100 - percent, total: 100)
+                                Text(model.text("预算剩余 ", "Budget remaining ") + money(remaining, snapshot.extraCurrency))
+                                Text(model.text("月初重置时间为推算，以 Claude 用量页为准。", "Calendar-month rollover is inferred; check Claude's Usage page."))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
                         }
                     }
                     if let balance = snapshot.prepaidBalance {
                         row(model.text("预充值余额", "Prepaid usage balance"), money(balance, snapshot.prepaidCurrency))
                     }
                     if let cloud = snapshot.cloudCredits {
-                        let available = cloud.isAvailable(at: context.date)
+                        let available = cloud.isAvailable(at: now)
                         row(model.text("云任务赠送额度", "Cloud credits"), available ? money(cloud.remaining, "USD") : model.text("已过期或不可用", "Expired or unavailable"))
                         if let expiry = cloud.expiresAt {
                             Text(model.text("到期 ", "Expires ") + model.localizedDateTimeString(for: expiry)).foregroundStyle(.secondary)
                         }
                     }
-                    if support.quotaIssue == nil, snapshot.isFresh(at: context.date), let inventory = snapshot.resetInventory {
-                        let available = inventory.available(at: context.date)
-                        row(model.text("限额重置次数", "Limit resets"), model.text("\(available.count) 次可用", "\(available.count) available"))
+                    if support.quotaIssue == nil, snapshot.isFresh(at: now), let inventory = snapshot.resetInventory {
+                        let available = inventory.available(at: now)
+                        row(model.text("限额重置次数", "Limit resets"), model.availableQuotaCountText(available.count))
                         if let expiry = available.compactMap({ $0 }).min() {
                             Text(model.text("最近到期 ", "Next expiry ") + model.localizedDateTimeString(for: expiry)).foregroundStyle(.secondary)
                         }
@@ -39,7 +43,7 @@ struct ClaudeEntitlementsView: View {
                     if let subscription = snapshot.subscription, let date = subscription.expiresAt ?? subscription.renewsAt {
                         row(subscription.expiresAt == nil ? model.text("续费日期", "Renews") : model.text("订阅到期", "Subscription ends"), billingDate(date, dateOnly: subscription.isDateOnly))
                     }
-                    if support.quotaIssue != nil || !snapshot.isFresh(at: context.date) {
+                    if support.quotaIssue != nil || !snapshot.isFresh(at: now) {
                         Text(model.text("以上为上次读取结果。", "Values above are from the previous capture.")).foregroundStyle(.orange)
                     }
                 }.font(.caption).fixedSize(horizontal: false, vertical: true)
@@ -47,7 +51,8 @@ struct ClaudeEntitlementsView: View {
         }
     }
     private func money(_ amount: Double, _ currency: String) -> String {
-        amount.formatted(.currency(code: currency).presentation(.isoCode).locale(Locale(identifier: model.appLanguage.localeIdentifier)))
+        guard !currency.isEmpty else { return "—" }
+        return amount.formatted(.currency(code: currency).presentation(.isoCode).locale(Locale(identifier: model.appLanguage.localeIdentifier)))
     }
     private func row(_ title: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline) { Text(title).fontWeight(.semibold); Spacer(minLength: 4); Text(value).monospacedDigit() }

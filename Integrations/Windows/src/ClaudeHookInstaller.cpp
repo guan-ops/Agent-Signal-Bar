@@ -21,6 +21,7 @@
 
 namespace asb::hooks {
 namespace {
+constexpr char kBackupPrefix[] = ".bak-agent-signal-bar-";
 
 // NativeHookInstaller.shellWords: split without running any shell text; nullopt if unbalanced.
 std::optional<QStringList> shellWords(const QString &command) {
@@ -126,10 +127,14 @@ QByteArray serialize(const QJsonObject &document) { return QJsonDocument(documen
 void pruneBackups(const QString &settingsPath) {
     const QFileInfo settings(settingsPath);
     QDir dir = settings.dir();
-    const QString prefix = settings.fileName() + ".bak-";
+    const QString prefix = settings.fileName() + kBackupPrefix;
     QFileInfoList backups;
     for (const QFileInfo &info : dir.entryInfoList(QDir::Files | QDir::Hidden | QDir::NoSymLinks)) {
-        if (info.fileName().startsWith(prefix)) backups.append(info);
+        const QString name = info.fileName();
+        if (!name.startsWith(prefix)) continue;
+        const QString suffix = name.mid(prefix.size());
+        const QUuid id = QUuid::fromString(suffix);
+        if (!id.isNull() && suffix == id.toString(QUuid::WithoutBraces).toUpper()) backups.append(info);
     }
     // A copy keeps the file's modification time; its creation time is when the backup was made.
     const auto madeAt = [](const QFileInfo &info) {
@@ -303,7 +308,7 @@ HookReport ClaudeHookInstaller::run(bool write, bool remove) const {
     if (write && changed) {
         QDir().mkpath(m_root);
         if (exists) {
-            report.backup = path + ".bak-" + QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+            report.backup = path + kBackupPrefix + QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
             if (!QFile::copy(path, report.backup)) return fail("无法创建备份 / Cannot create a backup of " + report.settingsPath);
             report.backup = QDir::toNativeSeparators(report.backup);
         }
@@ -317,7 +322,8 @@ HookReport ClaudeHookInstaller::run(bool write, bool remove) const {
         if ((exists && current != original) || (!exists && QFileInfo::exists(path)))
             return fail(name + " 刚被其他程序修改，请重试 / " + name + " changed concurrently; retry");
         QSaveFile save(path);
-        if (!save.open(QIODevice::WriteOnly) || save.write(serialize(document)) < 0 || !save.commit())
+        const QByteArray payload = serialize(document);
+        if (!save.open(QIODevice::WriteOnly) || save.write(payload) != payload.size() || !save.commit())
             return fail("无法写入 / Cannot write: " + report.settingsPath);
         report.changed = true;
         if (exists) pruneBackups(path);

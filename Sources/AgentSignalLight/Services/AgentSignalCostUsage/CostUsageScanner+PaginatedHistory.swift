@@ -203,6 +203,8 @@ extension CostUsageScanner {
         var initialRecord: (usage: PageTokens, total: PageTokens)?
         var responseIDs = Set<String>()
         var model: String?
+        var currentTurnID: String?
+        var tierState = CodexTierState()
         var lastRecord: PageTokens?
         var lastRecordTotal: PageTokens?
         var lastToken: PageTokens?
@@ -211,7 +213,7 @@ extension CostUsageScanner {
         var rows: [CodexUsageRow] = []
         var days: [String: [String: [Int]]] = [:]
         var frontier: CostUsageTokenEventWatermark?
-        let limit = 8 * 1024 * 1024
+        let limit = Self.codexMaxLineBytes
         let parsed = try CostUsageJsonl.scan(fileURL: url, maxLineBytes: limit, prefixBytes: limit,
             checkCancellation: checkCancellation, onLine: { line in
                 guard valid, !hasDeferredTail else { return }
@@ -247,19 +249,33 @@ extension CostUsageScanner {
                     }
                     switch type {
                     case "session_meta", "token_count": valid = false
+                    case "thread_settings_applied",
+                         "event_msg" where payload["type"] as? String == "thread_settings_applied":
+                        tierState.applySettings(payload, sessionID: sessionID)
+                    case "event_msg" where payload["type"] as? String == "task_started":
+                        currentTurnID = payload["turn_id"] as? String ?? payload["turnId"] as? String
+                        tierState.recordModel(model, turnID: currentTurnID, starting: true)
+                        tierState.begin(turnID: currentTurnID)
                     case "turn_context":
-                        if let name = payload["model"] as? String, !name.isEmpty {
+                        let context = CodexServiceTier.context(payload)
+                        let turn = payload["turn_id"] as? String ?? payload["turnId"] as? String
+                        tierState.resume(turnID: turn, tier: context.tier, active: &currentTurnID)
+                        if let name = context.model, !name.isEmpty {
                             model = CostUsagePricing.normalizeCodexModel(name)
                         }
+                        tierState.recordModel(model, turnID: turn)
                     case "compacted": compacted = true
                     case "token_usage_record":
+                        let turnID = payload["turn_id"] as? String ?? payload["turnId"] as? String
+                        let requestModel = tierState.resolvedModel(explicit: CodexServiceTier.context(payload).model,
+                                                                   turnID: turnID, fallback: model)
                         guard payload["thread_id"] as? String == sessionID,
                               payload["session_id"] as? String == sessionID,
                               let response = payload["response_id"] as? String, !response.isEmpty,
                               responseIDs.insert(response).inserted,
                               let usage = PageTokens(payload["usage"]),
                               let recordTotal = PageTokens(payload["thread_token_usage"]),
-                              let model,
+                              let requestModel,
                               let timestamp = object["timestamp"] as? String,
                               let date = dateFromTimestamp(timestamp),
                               let day = dayKeyFromTimestamp(timestamp) ?? dayKeyFromParsedISO(timestamp)
@@ -275,6 +291,7 @@ extension CostUsageScanner {
                             guard initialRecord == nil else { valid = false; return }
                             initialRecord = (usage, recordTotal)
                         }
+                        let model = CostUsagePricing.normalizeCodexModel(requestModel)
                         var packed = days[day]?[model] ?? [0, 0, 0]
                         for (index, amount) in [usage.input, usage.cached, usage.output].enumerated() {
                             let sum = packed[index].addingReportingOverflow(amount)
@@ -282,8 +299,11 @@ extension CostUsageScanner {
                             packed[index] = sum.partialValue
                         }
                         days[day, default: [:]][model] = packed
-                        rows.append(CodexUsageRow(day: day, model: model, turnID: payload["turn_id"] as? String,
-                            input: usage.input, cached: usage.cached, output: usage.output))
+                        let tier = CodexServiceTier.request(payload)
+                            ?? tierState.effective(for: turnID, active: currentTurnID)
+                        rows.append(CodexUsageRow(day: day, model: model, turnID: turnID,
+                            input: usage.input, cached: usage.cached, output: usage.output,
+                            serviceTier: tier, requestTimestamp: date))
                         lastRecord = usage
                         lastRecordTotal = recordTotal
                         newRecord = true
@@ -299,6 +319,13 @@ extension CostUsageScanner {
                                 || (usage.total == 0 && compacted)
                         else { valid = false; return }
                         guard date <= through else { hasDeferredTail = true; return }
+                        // A confirmation can cover a batch. Only its matching
+                        // last response has request-specific tier evidence.
+                        if newRecord, usage == lastRecord, let last = rows.indices.last,
+                           let tier = CodexServiceTier.request(payload),
+                           (payload["turn_id"] as? String).map({ $0 == rows[last].turnID }) != false {
+                            rows[last].serviceTier = tier
+                        }
                         // Compaction can itself have a billed response just
                         // before this zero-component context summary. This
                         // later cursor confirms those response bytes too.

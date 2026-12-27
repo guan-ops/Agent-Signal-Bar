@@ -33,7 +33,9 @@ Agent Signal Bar 安装的 26 个 Claude Code hook 事件映射：
 
 不注册 `WorktreeCreate` 和 `WorktreeRemove`。它们接管工作树创建与清理，并非普通通知；`WorktreeCreate` 必须实际创建工作树并向 stdout 输出目录路径。状态灯脚本只报告状态，注册到这些事件会导致隔离会话报错或工作树无法正常清理。保留 Claude Code 默认的 git 工作树管理，其他 26 个事件照常监控。参见 [Claude Code 官方 Hook 文档](https://code.claude.com/docs/en/hooks#worktreecreate)。
 
-普通 `Stop` 表示成功完成，会进入短暂的绿色 completed。紧随其后的 `SessionEnd` 会保留 completed 和需要处理的提示，只清理普通 active session。若当前 session 已经是 `permission`、`blocked` 或 `attention`，这个完成事件只会写入最近事件，不会覆盖仍需处理的提示。单个工具步骤失败（`PostToolUseFailure`，或 `PreToolUse`/`PostToolUse`/`PostToolBatch` 的 payload 带 `error`、非零 `exit_status` 等失败字段）不会亮红灯：错误会交回给 Agent，它会继续工作，例如 `grep` 未匹配返回 1。这类事件映射为 `tool_done`，并以「工具失败」保留在最近事件中。整轮失败仍是 `blocked`：`StopFailure`、`PermissionDenied`，以及非工具事件的 payload 带 `error`、`failure`、`exception`、非零 `exit_status` 等结构化失败字段。
+普通 `Stop` 表示成功完成，绿色完成提示默认保留 30 秒。之后的 `SessionEnd` 会清除本次会话的工作中和待授权状态，保留尚未到期的完成提示和仍需处理的阻塞、复核提醒。只收到迟到的 `SubagentStop` 时，任务保持结束。开始新一轮实际工作后，灯色才会重新变化。
+
+单个工具步骤失败（`PostToolUseFailure`，或 `PreToolUse`/`PostToolUse`/`PostToolBatch` 的 payload 带 `error`、非零 `exit_status` 等失败字段）不会亮红灯：错误会交回给 Agent，它会继续工作，例如 `grep` 未匹配返回 1。这类事件映射为 `tool_done`，并以「工具失败」保留在最近事件中。整轮失败仍是 `blocked`：`StopFailure`、`PermissionDenied`，以及非工具事件的 payload 带 `error`、`failure`、`exception`、非零 `exit_status` 等结构化失败字段。
 
 事件名会做容错归一化，`PostToolUseFailure`、`post_tool_use_failure`、`post-tool-use-failure` 和 `post tool use failure` 都会映射到同一个 signal。
 常见 payload 字段名也会容错归一化，例如 `session_id` / `sessionId`、`hook_event_name` / `hookEventName`、`exit_status` / `exitStatus`、`stop_reason` / `stopReason`。

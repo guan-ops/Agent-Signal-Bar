@@ -157,19 +157,18 @@ bool supersededByCompleted(const SignalEvent &e, const QHash<QString, Completion
 // real work from the same source between the completion and it, it is that turn's tail, not
 // new work: it must not show Working over Done. (SignalStore keeps the session Done too; this
 // also covers state files written by an older agent-signal.exe.)
-bool isLateSubagentStop(const QString &key, const QString &signal, qint64 updatedAt, const QList<SignalEvent> &events,
-                        const QHash<QString, CompletionCutoff> &completed) {
+bool isLateSubagentStop(const QString &sessionID, const QString &signal, qint64 updatedAt,
+                        const QList<SignalEvent> &events) {
     if (signal != "subagent_stop") return false;
-    const auto it = completed.constFind(key);
-    if (it == completed.cend() || it->updatedAt > updatedAt) return false;
     for (const SignalEvent &event : events) {
-        if (event.updatedAt <= it->updatedAt || event.updatedAt > updatedAt) continue;
+        if (event.sessionID != sessionID || event.updatedAt > updatedAt) continue;
+        if (displayState(event.signal) == DisplayState::Completed) return true;
         if (event.signal == "subagent_stop" || displayState(event.signal) != DisplayState::Active
             || isPassiveActive(event.signal, event.event) || event.event == "DesktopToolDone")
             continue;
-        if (sourceKey(event) == key) return false; // the agent went back to work
+        return false; // this session went back to work
     }
-    return true;
+    return false;
 }
 
 bool supersededByResolving(const SessionStatus &s, const QHash<QString, qint64> &cutoffs) {
@@ -189,8 +188,11 @@ bool isManualIdleControlEvent(const SignalEvent &e) {
         && displayState(e.signal) == DisplayState::Ready;
 }
 
-bool useRecentEventAsFallback(const SignalEvent &e, qint64 now) {
+bool useRecentEventAsFallback(const SignalEvent &e, qint64 now, const SignalSnapshot &snapshot) {
     if (isManualIdleControlEvent(e)) return false;
+    const qint64 ttl = (e.signal == "done" || e.signal == "tool_done" || e.signal == "subagent_stop")
+        ? snapshot.completedTTLms : snapshot.sessionTTLms;
+    if (e.updatedAt < now - ttl || e.updatedAt > now + 60'000) return false;
     const qint64 age = now - e.updatedAt;
     switch (displayState(e.signal)) {
     case DisplayState::Active:
@@ -208,7 +210,8 @@ bool useRecentEventAsFallback(const SignalEvent &e, qint64 now) {
 
 QList<SessionStatus> fallbackSessions(const QList<SignalEvent> &events, const QList<SessionStatus> &existing,
                                       const QHash<QString, CompletionCutoff> &completed,
-                                      const QHash<QString, qint64> &resolving, qint64 now) {
+                                      const QHash<QString, qint64> &resolving, qint64 now,
+                                      const SignalSnapshot &snapshot) {
     QHash<QString, SessionStatus> latestExisting;
     for (const SessionStatus &s : existing) {
         const QString key = sourceKey(s);
@@ -236,9 +239,9 @@ QList<SessionStatus> fallbackSessions(const QList<SignalEvent> &events, const QL
             && !isPresenceSession(latestExisting[key]))
             continue;
         if (supersededByCompleted(event, completed) || supersededByResolving(event, resolving)
-            || isLateSubagentStop(key, event.signal, event.updatedAt, events, completed))
+            || isLateSubagentStop(event.sessionID, event.signal, event.updatedAt, events))
             continue;
-        if (!useRecentEventAsFallback(event, now)) continue;
+        if (!useRecentEventAsFallback(event, now, snapshot)) continue;
         handled.insert(key);
         result.append(SessionStatus{"recent-activity:" + key, event.signal, event.updatedAt, event.agent, event.event});
     }
@@ -441,16 +444,34 @@ DisplaySnapshot displaySnapshot(const SignalSnapshot &snapshot, qint64 now, cons
     for (const SignalEvent &e : snapshot.recentEvents) {
         if (!isSignalTestEvent(e.event)) visibleEvents.append(e);
     }
-    const auto completed = completionCutoffs(visibleEvents);
-    const auto resolving = resolvingCutoffs(visibleEvents);
+    if (snapshot.stateReadFailed) {
+        DisplaySnapshot failed;
+        failed.aggregate = failed.storedAggregate = QStringLiteral("stale");
+        failed.stateReadFailed = true;
+        return failed;
+    }
+    // History stays visible. Reconstruct current state only from writes after each boundary.
+    QList<SignalEvent> live;
+    QSet<QString> closed;
+    for (const SignalEvent &e : std::as_const(visibleEvents)) {
+        if (isManualIdleControlEvent(e) || displayState(e.signal) == DisplayState::Paused) break;
+        if (closed.contains(e.sessionID)) continue;
+        if (e.signal == "session_end" || e.signal == "turn_end" || e.signal == "session_start" || e.signal == "idle") {
+            closed.insert(e.sessionID);
+            continue;
+        }
+        if (e.updatedAt <= now + 60'000) live.append(e);
+    }
+    const auto completed = completionCutoffs(live);
+    const auto resolving = resolvingCutoffs(live);
 
     QList<SessionStatus> sessions;
     for (const SessionStatus &s : snapshot.sessions) {
         if (shouldIncludeStoredSession(s, now) && !supersededByCompleted(s, completed) && !supersededByResolving(s, resolving)
-            && !isLateSubagentStop(sourceKey(s), s.signal, s.updatedAt, visibleEvents, completed))
+            && !isLateSubagentStop(s.sessionID, s.signal, s.updatedAt, live))
             sessions.append(s);
     }
-    sessions += fallbackSessions(visibleEvents, sessions, completed, resolving, now);
+    sessions += fallbackSessions(live, sessions, completed, resolving, now, snapshot);
 
     // Running apps (combinedDisplaySessions): an app shows as open unless a live session of the
     // same source is already on show (shouldSuppressDesktopPresence).

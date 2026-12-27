@@ -10,6 +10,7 @@ SettingsPage {
             title: Theme.t("语言", "Language")
             Dropdown {
                 key: "language"
+                pickerWidth: 168
                 options: [
                     { value: "system", label: Theme.t("跟随系统", "Follow System") },
                     { value: "zh-Hans", label: "简体中文" },
@@ -28,6 +29,7 @@ SettingsPage {
             title: Theme.t("主题", "Theme")
             Dropdown {
                 key: "theme"
+                pickerWidth: 168
                 options: [
                     { value: "system", label: Theme.t("跟随系统", "Follow System") },
                     { value: "light", label: Theme.t("浅色", "Light") },
@@ -62,7 +64,7 @@ SettingsPage {
         AsbRow {
             title: App.paused ? Theme.t("监控已暂停", "Monitoring paused") : Theme.t("实时监控", "Live monitoring")
             readonly property int sessionCount: App.liveData ? App.sessions.length : 1 // demo data shows one
-            subtitle: App.paused ? "" : Theme.t(sessionCount + " 个会话", sessionCount === 1 ? "1 session" : sessionCount + " sessions")
+            subtitle: App.paused ? "" : Theme.sessionCountText(sessionCount)
             AsbButton {
                 icon: App.paused ? "play" : "pause"
                 text: App.paused ? Theme.t("恢复监控", "Resume") : Theme.t("暂停监控", "Pause")
@@ -84,8 +86,10 @@ SettingsPage {
         title: Theme.t("命令行工具", "Command Line Tool")
         AsbRow {
             title: Theme.t("安装 CLI", "Install CLI")
-            subtitle: Theme.t("把 " + (App.cli.directory || "") + " 加入用户 PATH，新开的终端即可运行 agent-signal。",
-                              "Adds " + (App.cli.directory || "") + " to the user PATH so new terminals can run agent-signal.")
+            // Translate the template first. Directory names can contain replacement tokens such as $&.
+            subtitle: Theme.t("把 %1 加入用户 PATH，新开的终端即可运行 agent-signal。",
+                              "Adds %1 to the user PATH so new terminals can run agent-signal.")
+                .split("%1").join(App.cli.directory || "")
             StatusPill {
                 visible: App.cli.installed === true
                 text: Theme.t("已在 PATH 中", "On PATH")

@@ -40,7 +40,9 @@ Agent Signal Bar 第二版灯语模型只回答一个问题：
 
 `completed` 是短暂停留状态，默认 30 秒后自动回到 `ready`，可以用 `AGENT_SIGNAL_LIGHT_COMPLETED_TTL_SECONDS` 覆盖。普通 active/warning session 过期仍会进入 `stale`，但 completed 过期代表“完成提示结束”，不会误报状态不可信。
 
-Successful `Stop` events from Codex and Claude Code map to `done`. A following `SessionEnd` preserves completed and alert sessions, so the short completion hint is still visible until the completed TTL expires. A completed event does not downgrade an existing `needs_review` / `permission` / `blocked` / `stale` / `paused` session; those states keep priority until cleared or replaced by a stronger explicit event.
+A successful `Stop` maps to `done`. A following `SessionEnd` clears a pending permission request and ordinary work. It preserves a completion hint until its original deadline, along with any unresolved block or review that the store retained. A trailing `SubagentStop` cannot restart completed work. New work in the same session starts a new turn.
+
+A manual reset clears the current display and keeps the recent event log. A read or decoding failure displays `stale` on both lights. A successful read restores normal display rules.
 
 ## Priority
 

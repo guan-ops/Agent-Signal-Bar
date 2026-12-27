@@ -125,6 +125,23 @@ class ClaudeWorktreeHookTests(unittest.TestCase):
             install_hooks.write_result(result)
             self.assertFalse(install_hooks.merge_hooks(spec).changed)
 
+    def test_narrow_matcher_is_replaced_with_one_global_hook(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            spec = self.claude_spec(Path(directory))
+            install_hooks.write_result(install_hooks.merge_hooks(spec))
+            data = json.loads(spec.path.read_text())
+            block = data["hooks"]["PreToolUse"][0]
+            block["matcher"] = "Bash"
+            foreign = {"type": "command", "command": "my-check"}
+            block["hooks"].append(foreign)
+            spec.path.write_text(json.dumps(data))
+            repair = install_hooks.merge_hooks(spec)
+            self.assertTrue(repair.changed)
+            self.assertEqual(repair.data["hooks"]["PreToolUse"][0]["hooks"], [foreign])
+            self.assertEqual(len(repair.data["hooks"]["PreToolUse"]), 2)
+            install_hooks.write_result(repair)
+            self.assertFalse(install_hooks.merge_hooks(spec).changed)
+
     def test_legacy_install_removes_only_two_events_and_keeps_backup(self) -> None:
         with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
             spec = self.claude_spec(Path(directory))

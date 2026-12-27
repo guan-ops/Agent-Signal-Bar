@@ -257,7 +257,7 @@ agent_signal_build_product "agent-signal-light" "agent-signal-light" "$CONFIGURA
 BUILD_BIN_DIR="$(agent_signal_product_bin_path "$APP_NAME" "$CONFIGURATION" "$(agent_signal_first_arch "$PACKAGE_ARCHS")")"
 SPARKLE_FRAMEWORK="$BUILD_BIN_DIR/Sparkle.framework"
 if [[ ! -d "$SPARKLE_FRAMEWORK" ]]; then
-  SPARKLE_FRAMEWORK="$(find "$ROOT_DIR/.build" -path '*/Sparkle.framework' -type d -print | head -n 1 || true)"
+  SPARKLE_FRAMEWORK="$(find "${AGENT_SIGNAL_LIGHT_SWIFT_SCRATCH_PATH:-$ROOT_DIR/.build}" -path '*/Sparkle.framework' -type d -print | head -n 1 || true)"
 fi
 if [[ ! -d "$SPARKLE_FRAMEWORK" ]]; then
   echo "missing Sparkle.framework; run swift build --product $APP_NAME" >&2
@@ -299,18 +299,18 @@ Agent Signal Bar bundles or links the following third-party components:
 
 These notices are provided for attribution and license compliance.
 EOF
-SPARKLE_LICENSE="$(find "$ROOT_DIR/.build/checkouts/Sparkle" -maxdepth 2 -name LICENSE -type f -print 2>/dev/null | head -n 1 || true)"
-SWEETCOOKIEKIT_LICENSE="$(find "$ROOT_DIR/.build/checkouts/SweetCookieKit" -maxdepth 2 -name LICENSE -type f -print 2>/dev/null | head -n 1 || true)"
-if [[ -n "$SPARKLE_LICENSE" ]]; then
-  cp "$SPARKLE_LICENSE" "$THIRD_PARTY_LICENSES_DIR/Sparkle-LICENSE"
-else
-  echo "warning: Sparkle LICENSE not found in .build/checkouts" >&2
-fi
-if [[ -n "$SWEETCOOKIEKIT_LICENSE" ]]; then
-  cp "$SWEETCOOKIEKIT_LICENSE" "$THIRD_PARTY_LICENSES_DIR/SweetCookieKit-LICENSE"
-else
-  echo "warning: SweetCookieKit LICENSE not found in .build/checkouts" >&2
-fi
+CHECKOUTS="${AGENT_SIGNAL_LIGHT_SWIFT_SCRATCH_PATH:-$ROOT_DIR/.build}/checkouts"
+for dependency in Sparkle SweetCookieKit; do
+  license_path="$CHECKOUTS/$dependency/LICENSE"
+  if [[ -s "$license_path" ]]; then
+    cp "$license_path" "$THIRD_PARTY_LICENSES_DIR/$dependency-LICENSE"
+  elif [[ "${AGENT_SIGNAL_LIGHT_STRICT_PACKAGE_VERIFY:-0}" == "1" ]]; then
+    echo "missing dependency license: $license_path" >&2
+    exit 1
+  else
+    echo "warning: missing dependency license: $license_path" >&2
+  fi
+done
 cp "$VERSION_FILE" "$VERSION_RESOURCE"
 chmod +x "$APP_BINARY"
 chmod +x "$APP_RESOURCES/dist/bin/agent-signal-light" \

@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <algorithm>
 
 namespace asb::i18n {
 namespace {
@@ -84,6 +85,59 @@ QLocale locale() {
     if (g_language == "zh-Hans") return QLocale(QLocale::Chinese, QLocale::SimplifiedChineseScript, QLocale::China);
     if (g_language == "zh-Hant") return QLocale(QLocale::Chinese, QLocale::TraditionalChineseScript, QLocale::Taiwan);
     return QLocale(g_language);
+}
+
+QString quotaWindowTitle(int minutes) {
+    if (minutes <= 0 || minutes == 300) return text("5 小时", "5 hours");
+    if (minutes == 7 * 24 * 60) return text("一周", "1 week");
+    if (minutes % (24 * 60) == 0) return text("%1 天", "%1d").arg(minutes / (24 * 60));
+    if (minutes % 60 == 0)
+        return text("%1 小时", minutes == 60 ? "%1 hour" : "%1 hours").arg(minutes / 60);
+    return text("%1 分钟", minutes == 1 ? "%1 minute" : "%1 minutes").arg(minutes);
+}
+
+namespace {
+// All steps are even. Adding half a step to count would overflow at INT64_MAX.
+qint64 roundedSteps(qint64 count, qint64 step) {
+    return count / step + (count % step >= step / 2);
+}
+} // namespace
+
+QString compactTokenCount(qint64 count) {
+    const qint64 value = std::max<qint64>(0, count);
+    const QLocale format = locale();
+    const auto scaled = [&](qint64 unit, const char *suffix) {
+        const qint64 hundredths = roundedSteps(value, unit / 100);
+        const QString fraction = format.toString(hundredths % 100).rightJustified(2, format.zeroDigit().front());
+        return format.toString(hundredths / 100) + format.decimalPoint() + fraction + QString::fromUtf8(suffix);
+    };
+    // Switch units when rounding the smaller unit would reach the next one.
+    if (usesChineseNumbers()) {
+        const bool traditional = language() == "zh-Hant";
+        if (value >= 100'000'000 - 50) return scaled(100'000'000, traditional ? "億" : "亿");
+        if (value >= 10'000) return scaled(10'000, traditional ? "萬" : "万");
+    } else {
+        if (value >= 1'000'000'000 - 5'000) return scaled(1'000'000'000, "B");
+        if (value >= 1'000'000 - 5) return scaled(1'000'000, "M");
+        if (value >= 1'000) return scaled(1'000, "K");
+    }
+    return format.toString(value);
+}
+
+QString compactTokenBadge(qint64 count) {
+    const qint64 value = std::max<qint64>(0, count);
+    if (value < 1'000) return QString::number(value);
+    const QLocale format = locale();
+    const auto badge = [&](qint64 unit, QChar suffix) {
+        if (value >= 10 * unit) return format.toString(roundedSteps(value, unit)) + suffix;
+        const qint64 tenths = roundedSteps(value, unit / 10);
+        QString text = format.toString(tenths / 10);
+        if (tenths % 10 != 0) text += format.decimalPoint() + format.toString(tenths % 10);
+        return text + suffix;
+    };
+    if (value >= 999'500'000) return badge(1'000'000'000, 'B');
+    if (value >= 999'500) return badge(1'000'000, 'M');
+    return badge(1'000, 'K');
 }
 
 } // namespace asb::i18n

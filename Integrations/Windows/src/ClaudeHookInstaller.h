@@ -3,7 +3,7 @@
 // - only commands that run agent-signal are touched; every other setting and hook survives;
 // - an existing registration that already runs this exe for all tools is kept in place;
 // - missing events get one block {"matcher": "", "hooks": [{type, command, args, timeout}]};
-// - the file is backed up (newest 5 .bak-* copies kept) and replaced atomically;
+// - the file is backed up (newest 5 backups created by this installer kept) and replaced atomically;
 // - a file that does not parse, is not an object, or is a symbolic link is left untouched.
 //
 // Windows hook entries use the exec form (`command` = the exe, `args` = ["claude-hook"]), so

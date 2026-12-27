@@ -34,9 +34,12 @@ if [[ ! -x "$GENERATE_APPCAST" ]]; then
 fi
 
 APP_VERSION="$(read_version_value VERSION)"
-TAG_NAME="${GITHUB_REF_NAME:-v$APP_VERSION}"
-if [[ ! "$TAG_NAME" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
-  TAG_NAME="v$APP_VERSION"
+TAG_NAME="v$APP_VERSION"
+if [[ "${GITHUB_REF_TYPE:-}" == tag || ( -z "${GITHUB_REF_TYPE:-}" && "${GITHUB_REF_NAME:-}" =~ ^v[0-9] ) ]]; then
+  if [[ "${GITHUB_REF_NAME:-}" != "$TAG_NAME" ]]; then
+    echo "Release tag must match $TAG_NAME from VERSION." >&2
+    exit 1
+  fi
 fi
 
 DOWNLOAD_URL_PREFIX="${SPARKLE_DOWNLOAD_URL_PREFIX:-https://github.com/guan-ops/Agent-Signal-Bar/releases/download/$TAG_NAME/}"

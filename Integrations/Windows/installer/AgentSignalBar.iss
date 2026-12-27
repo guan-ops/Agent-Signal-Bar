@@ -89,6 +89,16 @@ fr.RemoveHooks=Supprimer aussi les hooks d'Agent Signal Bar de Claude Code et Co
 de.RemoveHooks=Auch die Agent-Signal-Bar-Hooks aus Claude Code und Codex entfernen?%n%nVerbleibende Hooks zeigen auf die entfernte agent-signal.exe und melden Fehler.
 pt.RemoveHooks=Remover também os hooks do Agent Signal Bar do Claude Code e do Codex?%n%nHooks restantes apontam para o agent-signal.exe removido e mostram erros.
 
+en.HookRemovalFailed=Could not remove the hooks. The application was kept. Check the configuration files and try again.
+zh_CN.HookRemovalFailed=无法移除 Hook，已保留应用。请检查配置文件后重试。
+zh_TW.HookRemovalFailed=無法移除 Hook，已保留應用程式。請檢查設定檔後重試。
+ja.HookRemovalFailed=フックを削除できなかったため、アプリを残しました。設定ファイルを確認して再試行してください。
+ko.HookRemovalFailed=후크를 제거할 수 없어 앱을 유지했습니다. 설정 파일을 확인하고 다시 시도하세요.
+es.HookRemovalFailed=No se pudieron eliminar los hooks. La aplicación se ha conservado. Comprueba la configuración e inténtalo de nuevo.
+fr.HookRemovalFailed=Impossible de supprimer les hooks. L’application a été conservée. Vérifiez la configuration et réessayez.
+de.HookRemovalFailed=Die Hooks konnten nicht entfernt werden. Die Anwendung bleibt installiert. Prüfen Sie die Konfiguration und versuchen Sie es erneut.
+pt.HookRemovalFailed=Não foi possível remover os hooks. O aplicativo foi mantido. Verifique a configuração e tente novamente.
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
@@ -217,13 +227,23 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
+  Started: Boolean;
 begin
   // Before the files go: agent-signal.exe removes its own hooks, from Claude Code, the default
   // Codex home and the Codex folder chosen in the app (it reads the app's settings itself).
   // ([UninstallRun] cannot do this: its Check runs at install time, before the question is asked.)
   if (CurUninstallStep = usUninstall) and RemoveHooks then
-    Exec(ExpandConstant('{app}\agent-signal.exe'), 'install-hooks --install --remove', '', SW_HIDE,
-         ewWaitUntilTerminated, ResultCode);
+  begin
+    Started := Exec(ExpandConstant('{app}\agent-signal.exe'), 'install-hooks --install --remove', '', SW_HIDE,
+                    ewWaitUntilTerminated, ResultCode);
+    if (not Started) or (ResultCode <> 0) then
+    begin
+      Log(CustomMessage('HookRemovalFailed'));
+      if not UninstallSilent() then
+        MsgBox(CustomMessage('HookRemovalFailed'), mbError, MB_OK);
+      Abort;
+    end;
+  end;
   if CurUninstallStep = usPostUninstall then
   begin
     // Start at login (AppController::applyLaunchAtLogin) and the CLI folder on PATH.

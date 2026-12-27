@@ -18,6 +18,7 @@ struct SessionRecord {
     QString signal; // canonical AgentSignal raw value
     QString lastEvent;
     qint64 updatedAt = 0;
+    QString originalSessionID = {}; // only for a collision resolved by the store
 };
 
 struct SessionStatus {
@@ -42,6 +43,9 @@ struct SignalSnapshot {
     QList<SessionStatus> sessions;   // priority desc, then newest first
     QList<SignalEvent> recentEvents; // newest first
     std::optional<qint64> updatedAt;
+    bool stateReadFailed = false;
+    qint64 sessionTTLms = 30 * 60 * 1000;
+    qint64 completedTTLms = 30 * 1000;
 };
 
 class SignalStore {
@@ -93,6 +97,7 @@ private:
     int m_eventLimit;
     std::optional<QString> m_aggregate;
     std::optional<qint64> m_updatedAt;
+    bool m_stateReadFailed = false;
     QMap<QString, SessionRecord> m_sessions;
     QList<SignalEvent> m_events; // oldest first, like the Swift document
 };

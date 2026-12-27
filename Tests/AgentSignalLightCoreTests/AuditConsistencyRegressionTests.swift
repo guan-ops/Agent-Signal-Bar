@@ -28,6 +28,34 @@ final class AuditConsistencyRegressionTests: XCTestCase {
                        Set((0..<50).map { "fixture-\($0)" }))
     }
 
+    func testRepeatedStateDatesPreserveFractionalSecondsOffsetsAndInvalidValues() throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("state.json")
+        let store = SignalStateStore(stateFileURL: url)
+
+        func snapshot(_ value: Any) throws -> SignalSnapshot {
+            try JSONSerialization.data(withJSONObject: ["updated_at": value]).write(to: url)
+            return store.readSnapshot()
+        }
+
+        func read(_ value: Any) throws -> TimeInterval {
+            let result = try snapshot(value)
+            XCTAssertFalse(result.stateReadFailed)
+            return try XCTUnwrap(result.updatedAt).timeIntervalSince1970
+        }
+        for _ in 0..<2 {
+            XCTAssertEqual(try read("1970-01-01T00:00:02Z"), 2)
+            XCTAssertEqual(try read("1970-01-01T13:00:02.125+13:00"), 2.125, accuracy: 0.0001)
+            XCTAssertEqual(try read("1970-01-01T00:00:02.500Z"), 2.5, accuracy: 0.0001)
+            XCTAssertEqual(try read(2.75), 2.75)
+            let malformed = try snapshot("not-a-timestamp")
+            XCTAssertTrue(malformed.stateReadFailed)
+            XCTAssertNil(malformed.updatedAt)
+        }
+    }
+
     func testRemovalUsesInMemoryRefreshAndPersistsIt() throws {
         try assertRemovalUsesRefresh(clearMemory: false, keychainUnavailable: false)
     }

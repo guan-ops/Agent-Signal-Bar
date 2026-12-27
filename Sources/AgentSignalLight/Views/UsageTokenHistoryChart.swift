@@ -1,5 +1,52 @@
 import SwiftUI
 
+enum UsageTokenBarLayout {
+    static func heights(tokens: [Int], barHeight: CGFloat) -> [CGFloat] {
+        let values = tokens.map { CGFloat(max(0, $0)) }
+        let total = values.reduce(0, +)
+        guard barHeight > 0, total > 0 else { return values.map { _ in 0 } }
+
+        // Share a single visibility allowance among small segments, then
+        // scale the whole stack. Equal daily totals must yield equal heights.
+        let count = values.filter { $0 > 0 }.count
+        let allowance = barHeight >= 12 && count > 1
+            ? min(3, max(1.5, barHeight * 0.055)) / CGFloat(count - 1) : 0
+        let slices = values.map { $0 > 0 ? max(allowance, barHeight * $0 / total) : 0 }
+        let scale = barHeight / slices.reduce(0, +)
+        return slices.map { $0 * scale }
+    }
+}
+
+/// Keep arrow keys local to the focused chart, leaving the rest of the menu alone.
+struct TokenChartNavigation<ID: Equatable>: ViewModifier {
+    let days: [ID]
+    @Binding var selection: ID?
+    @FocusState private var focused: Bool
+
+    static func neighbor(in days: [ID], from current: ID?, forward: Bool) -> ID? {
+        guard let current, let index = days.firstIndex(of: current) else {
+            return forward ? days.first : days.last
+        }
+        return days[min(max(index + (forward ? 1 : -1), 0), days.count - 1)]
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .focusable(!days.isEmpty)
+            .focused($focused)
+            .onTapGesture { focused = true }
+            .onKeyPress(keys: [.leftArrow, .rightArrow]) { key in
+                guard key.modifiers.isDisjoint(with: [.command, .option, .control, .shift]), !days.isEmpty
+                else { return .ignored }
+                selection = Self.neighbor(in: days, from: selection, forward: key.key == .rightArrow)
+                return .handled
+            }
+            .onChange(of: focused) { _, active in
+                if !active { selection = nil }
+            }
+    }
+}
+
 /// The original Codex settings chart, shared with Claude using provider-scoped display data.
 struct UsageTokenHistoryChart: View {
     @ObservedObject var model: MenuBarStatusModel
@@ -52,6 +99,7 @@ struct UsageTokenHistoryChart: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 48, maxHeight: 48, alignment: .bottom)
+            .modifier(TokenChartNavigation(days: days.map(\.id), selection: $hoveredTokenActivityDayID))
             .padding(.top, 2)
 
             HStack(alignment: .firstTextBaseline) {
@@ -101,7 +149,7 @@ struct UsageTokenHistoryChart: View {
         prominent: Bool = false,
         isSelected: Bool = false
     ) -> some View {
-        let normalized = peakTokens > 0 ? CGFloat(day.totalTokens) / CGFloat(peakTokens) : 0
+        let normalized = peakTokens > 0 ? min(1, CGFloat(day.totalTokens) / CGFloat(peakTokens)) : 0
         let barHeight = day.totalTokens > 0 ? max(5, normalized * 44) : 4
         let opacity = day.totalTokens > 0 ? 0.35 + (normalized * 0.55) : 0.12
         let segments = tokenUsageBarSegments(for: day)
@@ -150,51 +198,9 @@ struct UsageTokenHistoryChart: View {
         segments: [TokenUsageBarSegment],
         barHeight: CGFloat
     ) -> [TokenUsageBarSlice] {
-        guard segments.isEmpty == false else { return [] }
-
-        let segmentTotal = max(segments.map(\.tokens).reduce(0, +), 1)
-        var slices = segments
-            .reversed()
-            .map { segment in
-                let rawHeight = barHeight * CGFloat(segment.tokens) / CGFloat(segmentTotal)
-                return TokenUsageBarSlice(
-                    segment: segment,
-                    height: max(rawHeight, tokenUsageMinimumVisibleSegmentHeight(
-                        rawHeight: rawHeight,
-                        barHeight: barHeight,
-                        segmentCount: segments.count
-                    ))
-                )
-            }
-
-        let totalHeight = slices.map(\.height).reduce(0, +)
-        guard totalHeight > barHeight,
-              let tallestIndex = slices.indices.max(by: { slices[$0].height < slices[$1].height })
-        else {
-            return slices
-        }
-
-        let overflow = totalHeight - barHeight
-        let tallest = slices[tallestIndex]
-        slices[tallestIndex] = TokenUsageBarSlice(
-            segment: tallest.segment,
-            height: max(1, tallest.height - overflow)
-        )
-        return slices
-    }
-
-    private func tokenUsageMinimumVisibleSegmentHeight(
-        rawHeight: CGFloat,
-        barHeight: CGFloat,
-        segmentCount: Int
-    ) -> CGFloat {
-        guard segmentCount > 1,
-              rawHeight > 0,
-              barHeight >= 12
-        else {
-            return rawHeight
-        }
-        return min(3, max(1.5, barHeight * 0.055))
+        let ordered = segments.reversed()
+        let heights = UsageTokenBarLayout.heights(tokens: ordered.map(\.tokens), barHeight: barHeight)
+        return zip(ordered, heights).map { TokenUsageBarSlice(segment: $0, height: $1) }
     }
 
     private func tokenUsageBarSegments(for day: CodexTokenActivityDay) -> [TokenUsageBarSegment] {
@@ -252,7 +258,7 @@ struct UsageTokenHistoryChart: View {
         if isIncomplete(day) { return tokenUsageDaySummaryText(for: day) + model.text(" · 用量不完整", " · Incomplete usage") }
         let summary = model.text(
             "\(tokenActivityDateText(day.day))：\(model.compactTokenCountText(day.totalTokens)) 个 Token",
-            "\(tokenActivityDateText(day.day)): \(model.compactTokenCountText(day.totalTokens)) tokens"
+            "\(tokenActivityDateText(day.day)): \(model.compactTokenCountWithUnit(day.totalTokens))"
         )
         let breakdown = tokenUsageBarSegments(for: day)
             .filter { $0.model != "__other__" }
@@ -272,7 +278,7 @@ struct UsageTokenHistoryChart: View {
         if isIncomplete(day), day.totalTokens == 0 { return tokenActivityShortDateText(day.day) + model.text("：用量不完整", ": Incomplete usage") }
         return model.text(
             "\(tokenActivityShortDateText(day.day))：\(cost) · \(model.compactTokenCountText(day.totalTokens)) token",
-            "\(tokenActivityShortDateText(day.day)): \(cost) · \(model.compactTokenCountText(day.totalTokens)) tokens"
+            "\(tokenActivityShortDateText(day.day)): \(cost) · \(model.compactTokenCountWithUnit(day.totalTokens))"
         )
     }
 
@@ -334,7 +340,7 @@ struct UsageTokenHistoryChart: View {
         let cost = tokenUsageSegmentCostText(segment, day: day)
         let detailText = [
             cost,
-            "\(model.compactTokenCountText(segment.tokens)) token",
+            model.compactTokenCountWithUnit(segment.tokens),
             "\(percent)%"
         ]
             .compactMap { $0 }
@@ -391,7 +397,7 @@ struct UsageTokenHistoryChart: View {
             partial: (day.modelStandardUnpricedTokenTotals?[modelName] ?? 0) > 0
         )
         let priority = tokenUsageModePiece(
-            label: model.text("快速", "Fast"),
+            label: model.text("加速", "Fast + Ultra"),
             tokens: priorityTokens,
             cost: day.modelPriorityEstimatedCostTotals[modelName],
             partial: (day.modelPriorityUnpricedTokenTotals?[modelName] ?? 0) > 0
@@ -412,7 +418,7 @@ struct UsageTokenHistoryChart: View {
         if let cost {
             parts.append(tokenActivityCurrencyText(cost, partial: partial))
         }
-        parts.append("\(model.compactTokenCountText(tokens)) token")
+        parts.append(model.compactTokenCountWithUnit(tokens))
         return parts.joined(separator: " ")
     }
 

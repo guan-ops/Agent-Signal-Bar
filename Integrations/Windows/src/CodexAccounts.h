@@ -12,6 +12,7 @@
 #include <QByteArray>
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <optional>
 
 namespace asb::codexauth {
@@ -27,7 +28,7 @@ struct Credentials {
     QString accessToken;
     QString refreshToken;
     QString idToken;
-    QString accountId; // tokens.account_id only (the fetcher's rule)
+    QString accountId;
     QString email;     // from the id_token
     std::optional<qint64> lastRefreshMs;
     bool apiKey = false;
@@ -56,6 +57,7 @@ struct Account {
     QString kind;
     QString plan;
     QString fingerprint; // of the saved copy
+    QStringList replacedLoginKeys; // digests of superseded OAuth credentials
     qint64 createdAtMs = 0;
     qint64 updatedAtMs = 0;
 };
@@ -66,9 +68,9 @@ public:
     AccountStore(QString dir, QString authPath);
 
     QList<Account> accounts() const;
-    // The saved account that matches the current auth.json: account id first, then email (only
-    // without an account id, same credential kind), then the exact bytes.
+    // Workspace ID alone does not identify the person who owns a login.
     std::optional<Account> active() const;
+    std::optional<Account> active(const QByteArray &authData) const;
     // auth.json exists and is not saved with these exact bytes.
     bool currentNeedsSaving() const;
     std::optional<QByteArray> secret(const QString &id) const;
@@ -90,7 +92,7 @@ private:
     QList<Account> load() const;
     bool save(const QList<Account> &accounts) const;
     QString secretPath(const QString &id) const;
-    std::optional<int> match(const QList<Account> &accounts, const Identity &identity, const QString &fp) const;
+    std::optional<int> match(const QList<Account> &accounts, const Identity &identity, const QByteArray &data) const;
     std::optional<QString> store(const QByteArray &data, QString *error);
     // Saves the current login (possibly refreshed since it was saved) before it is replaced.
     // `current` / `exists`: what auth.json held, for replaceIfUnchanged.

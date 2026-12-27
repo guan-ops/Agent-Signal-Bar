@@ -23,6 +23,7 @@ struct DisplaySnapshot {
     QString storedAggregate = QStringLiteral("idle"); // status.json's own aggregate (the fallback)
     QList<SessionStatus> sessions;              // deduplicated per source, display order
     QList<SignalEvent> recentEvents;            // deduplicated, newest first
+    bool stateReadFailed = false;
 };
 
 // MenuBarStatusModel.activitySnapshot (and displaySnapshot with every agent in scope).

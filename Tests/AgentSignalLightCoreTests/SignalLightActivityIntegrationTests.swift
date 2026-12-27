@@ -7,6 +7,114 @@ import AgentSignalLightCore
 /// the user's app or reading its accounts, usage caches or hook configuration.
 @MainActor
 final class SignalLightActivityIntegrationTests: XCTestCase {
+    func testCompletionMuteAndHiddenSurfacesSkipPastEventsButAllowNewWork() async throws {
+        let fixture = try ActivityIntegrationFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.makeModel()
+        model.setSignalLightAgentScopes([.codexCLI])
+        model.setSignalLightIdleFallbackEnabled(false)
+        model.setFloatingSignalEnabled(false)
+        model.setStatusBarIconEnabled(true)
+        model.setFloatingSignalWaitingSound(.off)
+        model.setFloatingSignalCompletionSound(.aiGlow)
+        model.setFloatingSignalSoundEnabled(true)
+        let recorder = RecordingSignalSounds()
+        let controller = FloatingSignalWindowController(model: model, soundPlayer: recorder) {}
+        defer { withExtendedLifetime(controller) {} }
+        controller.start()
+
+        func signal(_ value: AgentSignal) async throws {
+            _ = try fixture.store.applySessionSignal(value, sessionID: "codex-cli:test", agent: "codex-cli",
+                                                      lastEvent: value == .done ? "Stop" : "PreToolUse")
+            model.reloadFromWatcher()
+            try await expectLights(value, in: model)
+            await drainSoundUpdates()
+        }
+
+        try await signal(.working)
+        try await signal(.done)
+        XCTAssertEqual(recorder.played, [.completion])
+        model.setFloatingSignalSoundEnabled(false)
+        XCTAssertNil(recorder.active)
+        model.setFloatingSignalSoundEnabled(true)
+        await drainSoundUpdates()
+        XCTAssertEqual(recorder.played, [.completion])
+
+        for control in 0..<3 {
+            func enable(_ value: Bool) {
+                switch control {
+                case 0: model.setFloatingSignalSoundEnabled(value)
+                case 1: model.setFloatingSignalCompletionSound(value ? .aiGlow : .off)
+                default: model.setStatusBarIconEnabled(value)
+                }
+            }
+            let count = recorder.played.count
+            enable(false)
+            XCTAssertNil(recorder.active)
+            try await signal(.working)
+            try await signal(.done)
+            enable(true)
+            await drainSoundUpdates()
+            model.animationClock.advance()
+            await drainSoundUpdates()
+            XCTAssertEqual(recorder.played.count, count)
+            model.clearSessions()
+            await drainSoundUpdates()
+            try await signal(.working)
+            try await signal(.done)
+            XCTAssertEqual(recorder.played.count, count + 1)
+            XCTAssertEqual(recorder.active, .completion)
+        }
+    }
+
+    func testIndividualSwitchStopsOnlyItsCueWithoutAnAnimationTick() async throws {
+        let fixture = try ActivityIntegrationFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.makeModel()
+        model.setFloatingSignalEnabled(false)
+        model.setStatusBarIconEnabled(true)
+        model.setActiveSignalEffect(.greenSteady)
+        model.setFloatingSignalWaitingSound(.aiTick)
+        model.setFloatingSignalCompletionSound(.aiGlow)
+        model.setFloatingSignalSoundEnabled(true)
+        let recorder = RecordingSignalSounds()
+        let controller = FloatingSignalWindowController(model: model, soundPlayer: recorder) {}
+        defer { withExtendedLifetime(controller) {} }
+        controller.start()
+        model.setDebugLight(signal: .working, targets: [.floatingSignal])
+        await drainSoundUpdates()
+        XCTAssertEqual(recorder.active, .waiting)
+        model.setFloatingSignalCompletionSound(.off)
+        XCTAssertEqual(recorder.active, .waiting)
+        model.setFloatingSignalWaitingSound(.off)
+        XCTAssertNil(recorder.active)
+
+        model.setDebugLight(signal: .idle, targets: [.floatingSignal])
+        model.setFloatingSignalCompletionSound(.aiGlow)
+        model.previewFloatingSignalSound()
+        await drainSoundUpdates()
+        model.animationClock.advance()
+        await drainSoundUpdates()
+        XCTAssertEqual(recorder.previewing, .completion)
+        model.setFloatingSignalCompletionSound(.off)
+        XCTAssertNil(recorder.previewing)
+
+        model.setStatusBarIconEnabled(false)
+        model.setFloatingSignalCompletionSound(.aiGlow)
+        model.previewFloatingSignalSound()
+        await drainSoundUpdates()
+        XCTAssertEqual(recorder.previewing, .completion)
+        model.setFloatingSignalSoundEnabled(false)
+        XCTAssertNil(recorder.previewing)
+    }
+
+    // Flush the controller's main-actor subscriptions without running its animation clock.
+    private func drainSoundUpdates() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
     func testCloudClaudeUIUpdatesBothLightsWithoutWritingHookState() throws {
         let fixture = try ActivityIntegrationFixture()
         defer { fixture.cleanUp() }
@@ -209,6 +317,33 @@ final class SignalLightActivityIntegrationTests: XCTestCase {
         }
         XCTAssertEqual(model.statusBarLightSnapshot.aggregate, signal, file: file, line: line)
         XCTAssertEqual(model.floatingSignalLightSnapshot.aggregate, signal, file: file, line: line)
+    }
+}
+
+@MainActor
+private final class RecordingSignalSounds: FloatingSignalSoundPlaying {
+    var played: [FloatingSignalSoundCue] = []
+    var active: FloatingSignalSoundCue?
+    var previewing: FloatingSignalSoundCue?
+
+    func play(asset: FloatingSignalSoundAsset, cue: FloatingSignalSoundCue, level: FloatingSignalSoundLevel) {
+        stopAll()
+        played.append(cue)
+        active = cue
+    }
+
+    func preview(asset: FloatingSignalSoundAsset, cue: FloatingSignalSoundCue, level: FloatingSignalSoundLevel) {
+        stopAll()
+        previewing = cue
+    }
+
+    func stop(cue: FloatingSignalSoundCue, includingPreview: Bool) {
+        if active == cue || (includingPreview && previewing == cue) { stopAll() }
+    }
+
+    func stopAll() {
+        active = nil
+        previewing = nil
     }
 }
 

@@ -18,6 +18,10 @@ struct CodexModelPresentation: Equatable {
     static func forModel(_ raw: String) -> Self {
         let model = CostUsagePricing.normalizeCodexModel(raw.lowercased())
         switch model {
+        case "gpt-6.3-astra": return Self(displayName: "GPT-6.3 Astra", sortRank: -5, colorRGB: 0x5042C8)
+        case "gpt-6.2-astra": return Self(displayName: "GPT-6.2 Astra", sortRank: -4, colorRGB: 0x9268D8)
+        case "gpt-6.2-sol": return Self(displayName: "GPT-6.2 Sol", sortRank: -3, colorRGB: 0xD35D19)
+        case "gpt-6.1-terra": return Self(displayName: "GPT-6.1 Terra", sortRank: -2, colorRGB: 0x288968)
         case "gpt-6.1-sol": return Self(displayName: "GPT-6.1 Sol", sortRank: -1, colorRGB: 0xEE7430)
         case "gpt-6-astra": return Self(displayName: "GPT-6 Astra", sortRank: 0, colorRGB: 0x6F52F0)
         case "gpt-6-sol": return Self(displayName: "GPT-6 Sol", sortRank: 1, colorRGB: 0xE85028)

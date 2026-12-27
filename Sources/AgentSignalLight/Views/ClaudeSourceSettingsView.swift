@@ -62,13 +62,16 @@ struct ClaudeSourceSettingsView: View {
                 Text(model.text("由你主动读取，系统可能请求浏览器数据或钥匙串权限。会话仅保存到本机钥匙串。",
                                 "Reading is user initiated and may request browser or Keychain access. The session stays in this Mac's Keychain."))
                     .font(.caption).foregroundStyle(.secondary)
-                if support.webOrganizations.count > 1 {
-                    Picker(model.text("网页组织", "Web organization"), selection: $support.webOrganizationID) {
+                if support.needsWebOrganizationPicker {
+                    Picker(model.text("网页组织", "Web organization"), selection: Binding(
+                        get: { support.webOrganizations.contains { $0.id == support.webOrganizationID } ? support.webOrganizationID : "" },
+                        set: { support.webOrganizationID = $0; support.refresh(force: true) }
+                    )) {
                         Text(model.text("请选择", "Choose an organization")).tag("")
                         ForEach(Array(support.webOrganizations.enumerated()), id: \.element.id) { index, organization in
-                            Text(support.hidePersonalInfo ? model.text("组织 \(index + 1)", "Organization \(index + 1)") : organization.name).tag(organization.id)
+                            Text(support.hidePersonalInfo ? model.formattedText("组织 %1", "Organization %1", String(index + 1)) : organization.name).tag(organization.id)
                         }
-                    }.onChange(of: support.webOrganizationID) { _, _ in support.refresh(force: true) }
+                    }
                 }
                 DisclosureGroup(model.text("高级：手动会话", "Advanced: manual session")) {
                     SecureField("Cookie: sessionKey=…", text: $cookieDraft)

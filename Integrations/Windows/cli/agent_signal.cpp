@@ -340,7 +340,6 @@ int installHooks(const QStringList &arguments) {
     struct Spec {
         QString name;
         ClaudeHookInstaller installer;
-        bool optional = false; // skipped, not fatal, when its file cannot be read
     };
     std::vector<Spec> specs;
     if (target != "claude")
@@ -356,23 +355,18 @@ int installHooks(const QStringList &arguments) {
         if (!savedHome.isEmpty() && savedHome.compare(primaryCodexHome, Qt::CaseInsensitive) != 0
             && QFileInfo(savedHome).isDir())
             specs.push_back({QStringLiteral("Codex (Agent Signal Bar folder)"),
-                             ClaudeHookInstaller(savedHome, exe, ClaudeHookInstaller::Target::Codex), true});
+                             ClaudeHookInstaller(savedHome, exe, ClaudeHookInstaller::Target::Codex)});
     }
     if (target != "codex")
         specs.push_back({QStringLiteral("Claude Code"),
                       ClaudeHookInstaller(ClaudeHookInstaller::defaultClaudeRoot(userHome, claudeEnv), exe)});
 
-    // Plan everything first: one unreadable file writes nothing (an optional one is left out).
+    // The uninstaller relies on a successful exit before deleting the hook executable.
+    // Include the saved folder in the same all-or-nothing preflight as the default folders.
     QStringList messages;
-    std::vector<const Spec *> planned;
     for (const Spec &spec : specs) {
         const asb::hooks::HookReport plan = spec.installer.preview(remove);
-        if (!plan.ok) {
-            if (!spec.optional) throw CliError{spec.name + ": " + plan.error};
-            messages.append(QStringLiteral("[skipped] %1: %2").arg(spec.name, plan.error));
-            continue;
-        }
-        planned.push_back(&spec);
+        if (!plan.ok) throw CliError{spec.name + ": " + plan.error};
         messages.append(describe(spec.name, plan, false, exe));
     }
     if (!install) {
@@ -381,8 +375,7 @@ int installHooks(const QStringList &arguments) {
     }
     messages.clear();
     QList<asb::hooks::HookReport> applied;
-    for (const Spec *plannedSpec : planned) {
-        const Spec &spec = *plannedSpec;
+    for (const Spec &spec : specs) {
         const asb::hooks::HookReport report = remove ? spec.installer.uninstall() : spec.installer.install();
         if (!report.ok) {
             QStringList rollbackErrors;

@@ -94,7 +94,8 @@ extension CostUsageScanner {
                 guard CostUsageDayRange.isInRange(dayKey: day, since: range.sinceKey, until: range.untilKey)
                 else { continue }
                 for (model, value) in models {
-                    out[day, default: [:]][model, default: 0] += value
+                    let (sum, overflow) = (out[day]?[model] ?? 0).addingReportingOverflow(value)
+                    out[day, default: [:]][model] = overflow ? nil : sum
                 }
             }
         }
@@ -127,12 +128,8 @@ extension CostUsageScanner {
         var total: Double = 0
         var seen = false
         for row in rows {
-            guard let cost = CostUsagePricing.codexCostUSD(
-                model: row.model,
-                inputTokens: row.input,
-                cachedInputTokens: row.cached,
-                outputTokens: row.output,
-                modelsDevCatalog: modelsDevCatalog,
+            guard let cost = self.codexRequestCostUSD(
+                row, priorityMetadata: nil, modelsDevCatalog: modelsDevCatalog,
                 modelsDevCacheRoot: modelsDevCacheRoot)
             else { continue }
             total += cost
@@ -150,39 +147,58 @@ extension CostUsageScanner {
         var total: Double = 0
         var seen = false
         for row in rows {
-            guard let turnID = row.turnID, let priorityMetadata = priorityTurns[turnID] else { continue }
-            let pricedModel = Self.codexPriorityPricingModel(for: row, priorityMetadata: priorityMetadata)
-            guard let baseCost = CostUsagePricing.codexCostUSD(
-                model: pricedModel,
-                inputTokens: row.input,
-                cachedInputTokens: row.cached,
-                outputTokens: row.output,
-                modelsDevCatalog: modelsDevCatalog,
-                modelsDevCacheRoot: modelsDevCacheRoot),
-                let priorityCost = CostUsagePricing.codexPriorityCostUSD(
-                    model: pricedModel,
-                    inputTokens: row.input,
-                    cachedInputTokens: row.cached,
-                    outputTokens: row.output)
+            guard row.canPrice, row.serviceTier != .ultrafast,
+                  let turnID = row.turnID, let priorityMetadata = priorityTurns[turnID]
             else { continue }
-            total += max(priorityCost - baseCost, 0)
+            guard let priorityCost = self.codexRequestCostUSD(
+                row, priorityMetadata: priorityMetadata, modelsDevCatalog: modelsDevCatalog,
+                modelsDevCacheRoot: modelsDevCacheRoot)
+            else { continue }
+            // The legacy cache already includes native tiers. Only adjust for trace evidence,
+            // including a cheaper model or a stale Standard catalog price.
+            let baseCost = self.codexRequestCostUSD(
+                row, priorityMetadata: nil, modelsDevCatalog: modelsDevCatalog,
+                modelsDevCacheRoot: modelsDevCacheRoot)
+            total += priorityCost - (baseCost ?? 0)
             seen = true
         }
         return seen ? total : nil
     }
 
-    private static func codexPriorityPricingModel(
-        for row: CodexUsageRow,
-        priorityMetadata: CodexPriorityTurnMetadata) -> String
+    private static func isAccelerated(_ row: CodexUsageRow, _ metadata: CodexPriorityTurnMetadata?) -> Bool {
+        metadata != nil || row.serviceTier == .priority || row.serviceTier == .ultrafast
+    }
+
+    private static func codexRequestCostUSD(
+        _ row: CodexUsageRow,
+        priorityMetadata: CodexPriorityTurnMetadata?,
+        modelsDevCatalog: ModelsDevCatalog?,
+        modelsDevCacheRoot: URL?) -> Double?
     {
-        guard let model = priorityMetadata.model,
-              CostUsagePricing.codexPriorityCostUSD(
-                  model: model,
-                  inputTokens: row.input,
-                  cachedInputTokens: row.cached,
-                  outputTokens: row.output) != nil
-        else { return row.model }
-        return model
+        guard row.canPrice else { return nil }
+        // A native Ultrafast request takes precedence over a turn-level Fast trace.
+        if row.serviceTier == .ultrafast {
+            return CostUsagePricing.codexUltrafastCostUSD(
+                model: row.model, inputTokens: row.input, cachedInputTokens: row.cached,
+                outputTokens: row.output, pricingDate: row.requestTimestamp)
+        }
+        if self.isAccelerated(row, priorityMetadata) {
+            let traced = priorityMetadata?.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return CostUsagePricing.codexPriorityCostUSD(
+                model: traced.isEmpty ? row.model : traced,
+                inputTokens: row.input,
+                cachedInputTokens: row.cached,
+                outputTokens: row.output,
+                pricingDay: row.day)
+        }
+        return CostUsagePricing.codexCostUSD(
+            model: row.model,
+            inputTokens: row.input,
+            cachedInputTokens: row.cached,
+            outputTokens: row.output,
+            pricingDay: row.day,
+            modelsDevCatalog: modelsDevCatalog,
+            modelsDevCacheRoot: modelsDevCacheRoot)
     }
 
     struct CodexRowCostBreakdown {
@@ -230,35 +246,25 @@ extension CostUsageScanner {
     {
         var breakdown = CodexRowCostBreakdown()
         for row in rows {
-            let tokenCount = row.input + row.output
+            let tokenCount = row.tokenCount
             let priorityMetadata = row.turnID.flatMap { priorityTurns[$0] }
-            let isPriority = priorityMetadata != nil
+            let isPriority = self.isAccelerated(row, priorityMetadata)
             if isPriority {
                 breakdown.priorityTokens += tokenCount
             } else {
                 breakdown.standardTokens += tokenCount
             }
-            let pricedModel = priorityMetadata.map { Self.codexPriorityPricingModel(for: row, priorityMetadata: $0) }
-                ?? row.model
-
-            let baseCost = CostUsagePricing.codexCostUSD(
-                model: pricedModel,
-                inputTokens: row.input,
-                cachedInputTokens: row.cached,
-                outputTokens: row.output,
-                modelsDevCatalog: modelsDevCatalog,
+            if let price = self.codexRequestCostUSD(
+                row, priorityMetadata: priorityMetadata, modelsDevCatalog: modelsDevCatalog,
                 modelsDevCacheRoot: modelsDevCacheRoot)
-            if isPriority, let priorityCost = CostUsagePricing.codexPriorityCostUSD(
-                model: pricedModel,
-                inputTokens: row.input,
-                cachedInputTokens: row.cached,
-                outputTokens: row.output)
             {
-                breakdown.priorityCostUSD += max(priorityCost, baseCost ?? priorityCost)
-                breakdown.sawPriorityCost = true
-            } else if !isPriority, let baseCost {
-                breakdown.standardCostUSD += baseCost
-                breakdown.sawStandardCost = true
+                if isPriority {
+                    breakdown.priorityCostUSD += price
+                    breakdown.sawPriorityCost = true
+                } else {
+                    breakdown.standardCostUSD += price
+                    breakdown.sawStandardCost = true
+                }
             } else {
                 breakdown.unpricedTokens += tokenCount
                 if isPriority {
@@ -284,6 +290,7 @@ extension CostUsageScanner {
         lastRawTotalsBaseline: CostUsageCodexTotals? = nil,
         hasDivergentTotals: Bool? = nil,
         lastCodexTurnID: String? = nil,
+        codexTierState: CodexTierState? = nil,
         sessionId: String? = nil,
         forkedFromId: String? = nil,
         sourceGeneration: String? = nil,
@@ -329,6 +336,7 @@ extension CostUsageScanner {
             lastRawTotalsBaseline: lastRawTotalsBaseline,
             hasDivergentTotals: hasDivergentTotals,
             lastCodexTurnID: lastCodexTurnID,
+            codexTierState: codexTierState,
             sessionId: sessionId,
             forkedFromId: forkedFromId,
             sourceGeneration: sourceGeneration,
@@ -483,7 +491,9 @@ extension CostUsageScanner {
                     modelsDevCatalog: modelsDevCatalog,
                     modelsDevCacheRoot: modelsDevCacheRoot)
                 else { continue }
-                out[day, default: [:]][model] = Int64((cost * Self.costScale).rounded())
+                if let nanos = Int64(exactly: (cost * Self.costScale).rounded()) {
+                    out[day, default: [:]][model] = nanos
+                }
             }
         }
         return out.isEmpty ? nil : out
@@ -507,7 +517,9 @@ extension CostUsageScanner {
                     modelsDevCatalog: modelsDevCatalog,
                     modelsDevCacheRoot: modelsDevCacheRoot)
                 else { continue }
-                out[day, default: [:]][model] = Int64((surcharge * Self.costScale).rounded())
+                if let nanos = Int64(exactly: (surcharge * Self.costScale).rounded()) {
+                    out[day, default: [:]][model] = nanos
+                }
             }
         }
         return out.isEmpty ? nil : out
@@ -539,11 +551,9 @@ extension CostUsageScanner {
             guard CostUsageDayRange.isInRange(dayKey: row.day, since: range.sinceKey, until: range.untilKey)
             else { continue }
 
-            let tokenCount = row.input + row.output
+            let tokenCount = row.tokenCount
             let priorityMetadata = row.turnID.flatMap { priorityTurns[$0] }
-            let pricedModel = priorityMetadata.map { Self.codexPriorityPricingModel(for: row, priorityMetadata: $0) }
-                ?? row.model
-            let isPriority = priorityMetadata != nil
+            let isPriority = self.isAccelerated(row, priorityMetadata)
 
             if isPriority {
                 priorityTokens[row.day, default: [:]][row.model, default: 0] += tokenCount
@@ -551,25 +561,17 @@ extension CostUsageScanner {
                 standardTokens[row.day, default: [:]][row.model, default: 0] += tokenCount
             }
 
-            let baseCost = CostUsagePricing.codexCostUSD(
-                model: pricedModel,
-                inputTokens: row.input,
-                cachedInputTokens: row.cached,
-                outputTokens: row.output,
-                modelsDevCatalog: modelsDevCatalog,
+            let pricedCost = self.codexRequestCostUSD(
+                row, priorityMetadata: priorityMetadata, modelsDevCatalog: modelsDevCatalog,
                 modelsDevCacheRoot: modelsDevCacheRoot)
-
-            if isPriority, let priorityCost = CostUsagePricing.codexPriorityCostUSD(
-                model: pricedModel,
-                inputTokens: row.input,
-                cachedInputTokens: row.cached,
-                outputTokens: row.output)
-            {
-                priorityCostNanos[row.day, default: [:]][row.model, default: 0] += Int64(
-                    (max(priorityCost, baseCost ?? priorityCost) * Self.costScale).rounded())
-            } else if !isPriority, let baseCost {
-                standardCostNanos[row.day, default: [:]][row.model, default: 0] += Int64(
-                    (baseCost * Self.costScale).rounded())
+            let previous = (isPriority ? priorityCostNanos : standardCostNanos)[row.day]?[row.model] ?? 0
+            if let pricedCost, let nanos = Int64(exactly: (pricedCost * Self.costScale).rounded()),
+               nanos >= 0, previous <= Int64.max - nanos {
+                if isPriority {
+                    priorityCostNanos[row.day, default: [:]][row.model] = previous + nanos
+                } else {
+                    standardCostNanos[row.day, default: [:]][row.model] = previous + nanos
+                }
             } else {
                 unpricedTokens[row.day, default: [:]][row.model, default: 0] += tokenCount
                 if isPriority {
@@ -608,7 +610,8 @@ extension CostUsageScanner {
         var out = existing ?? [:]
         for (day, models) in delta ?? [:] {
             for (model, value) in models {
-                out[day, default: [:]][model, default: 0] += value
+                let (sum, overflow) = (out[day]?[model] ?? 0).addingReportingOverflow(value)
+                out[day, default: [:]][model] = overflow ? nil : sum
             }
         }
         return out.isEmpty ? nil : out
@@ -953,6 +956,92 @@ extension CostUsageScanner {
         return snapshot
     }
 
+    /// A rewrite can pause inside a previously counted event. Inspect only
+    /// the final record of the fixed snapshot, and only when a scan would
+    /// discard committed usage. A valid last record needs no trailing newline.
+    static func hasIncompleteUsageTail(
+        snapshot: CodexReadSnapshot, size: Int64, provider: UsageProvider,
+        through: Date? = nil, checkCancellation: CancellationCheck?
+    ) throws -> Bool {
+        guard size > 0 else { return false }
+        try checkCancellation?()
+        let handle = try FileHandle(forReadingFrom: snapshot.url)
+        defer { try? handle.close() }
+        // Start small. A longer record may put its counters after a large
+        // block of text. Allow a preceding LF and a final CRLF as well.
+        let limit = Int64(provider == .codex ? Self.codexMaxLineBytes : Self.claudeMaxLineBytes) + 3
+        var length = min(size, 512 * 1024 + 2)
+        let line: Data
+        while true {
+            try handle.seek(toOffset: UInt64(size - length))
+            guard let bytes = try handle.read(upToCount: Int(length)), bytes.count == length
+            else { throw CocoaError(.fileReadUnknown) }
+            try checkCancellation?()
+            guard let end = bytes.lastIndex(where: { ![9, 10, 13, 32].contains($0) }) else { return false }
+            let separator = bytes[..<end].lastIndex(of: 10)
+            if separator == nil && length < size {
+                guard length < limit else { return false }
+                length = min(size, limit)
+                continue
+            }
+            let start = separator.map { $0 + 1 } ?? bytes.startIndex
+            line = Data(bytes[start...end])
+            break
+        }
+        guard (try? JSONSerialization.jsonObject(with: line)) == nil,
+              let text = Self.truncatedUTF8String(from: line),
+              text.first(where: { !$0.isWhitespace }) == "{" else { return false }
+        let object = text[...]
+        let type = Self.extractJSONStringField("type", from: object, atDepth: 1)
+        if let through, let raw = Self.extractJSONStringField("timestamp", from: object, atDepth: 1),
+           let timestamp = Self.dateFromTimestamp(raw), timestamp > through { return false }
+        // A writer may serialize timestamps, IDs and token counters before
+        // either type discriminator. Only guard an unfinished object when
+        // previously counted rows would disappear. A closed, malformed object
+        // or a known non-billing event must not hold the old report forever.
+        func unfinishedObject() -> Bool {
+            var depth = 0, inString = false, escaped = false
+            for byte in line {
+                if inString {
+                    if escaped { escaped = false }
+                    else if byte == 0x5C { escaped = true }
+                    else if byte == 0x22 { inString = false }
+                } else if byte == 0x22 {
+                    inString = true
+                } else if byte == 0x7B {
+                    depth += 1
+                } else if byte == 0x7D {
+                    depth -= 1
+                    if depth == 0 { return false }
+                }
+            }
+            return depth > 0
+        }
+        switch provider {
+        case .codex:
+            guard type == nil || type == "event_msg" || type == "token_count" else { return false }
+            if let payload = Self.extractJSONObjectField("payload", from: object, atDepth: 1),
+               let event = Self.extractJSONStringField("type", from: payload, atDepth: 1) {
+                return event == "token_count"
+            }
+            return unfinishedObject()
+        case .claude, .vertexai:
+            guard type == nil || type == "assistant" else { return false }
+            guard let message = Self.extractJSONObjectField("message", from: object, atDepth: 1)
+            else { return unfinishedObject() }
+            if Self.extractJSONField("usage", from: message, atDepth: 1, parseValue: { object, index in
+                index == object.endIndex || object[index] == "{"
+            }) == true { return true }
+            if type == "assistant",
+               Self.extractJSONField("content", from: message, atDepth: 1, parseValue: { _, _ in true }) == true {
+                return false
+            }
+            return unfinishedObject()
+        default:
+            return false
+        }
+    }
+
     static func verifiedCodexSnapshotPrefix(
         snapshot: CodexReadSnapshot, input: CodexFileScanInput,
         parsedBytes: Int64, checkCancellation: CancellationCheck?
@@ -1011,7 +1100,8 @@ extension CostUsageScanner {
         guard let cached = input.cached else { return false }
         guard cached.codexInventoryOnly != true else { return false }
         let needsSessionId = cached.sessionId == nil
-        let parsedThroughEnd = (cached.parsedBytes ?? cached.size) >= cached.size
+        let fixedLimit = cache.codexUnfinishedFiles?[input.metadata.path]?.oversized == true
+        let parsedThroughEnd = (cached.parsedBytes ?? cached.size) >= cached.size || fixedLimit
         let currentGeneration = input.metadata.fileId
             ?? URL(fileURLWithPath: input.metadata.path).standardizedFileURL.resolvingSymlinksInPath().path
         guard cached.mtimeUnixMs == input.metadata.mtimeUnixMs,
@@ -1099,9 +1189,17 @@ extension CostUsageScanner {
             initialRawTotalsBaseline: initialRawTotalsBaseline,
             initialHasDivergentTotals: cached.hasDivergentTotals ?? (cached.lastTotals == nil),
             initialCodexTurnID: cached.lastCodexTurnID,
+            initialTierState: cached.codexTierState,
+            initialSessionID: cached.sessionId,
             checkCancellation: context.checkCancellation)
-        if delta.forkedFromId != nil {
+        // A cache recovery that reaches into the committed prefix must update its
+        // per-turn prices too. Revisit this file instead of appending a partial fix.
+        if delta.forkedFromId != nil || delta.needsEarlierCacheRows {
             return false
+        }
+        if delta.oversizedUsage {
+            guard context.resources.allowUnfinishedFiles else { throw CocoaError(.fileReadTooLarge) }
+            state.oversizedFiles.insert(input.metadata.path)
         }
         context.resources.beforeSnapshotValidation?(input.fileURL)
         guard let committedPrefixFingerprint = try Self.verifiedCodexSnapshotPrefix(
@@ -1124,6 +1222,13 @@ extension CostUsageScanner {
             )
         }
 
+        if context.resources.allowUnfinishedFiles,
+           try delta.oversizedUsage || ((delta.lastTokenEventEndOffset ?? 0) < input.metadata.size - 2
+               && Self.hasIncompleteUsageTail(snapshot: readSnapshot, size: input.metadata.size, provider: .codex,
+                                               through: context.through, checkCancellation: context.checkCancellation)) {
+            state.unfinished[input.metadata.path] = input.metadata
+            state.verifiedPrefixes.insert(input.metadata.path)
+        }
         let migratedCached = Self.codexFileUsageWithCostCache(cached, context: context)
         if !delta.days.isEmpty {
             Self.applyFileDays(cache: &cache, fileDays: delta.days, sign: 1)
@@ -1148,6 +1253,7 @@ extension CostUsageScanner {
             lastRawTotalsBaseline: delta.lastRawTotalsBaseline,
             hasDivergentTotals: delta.hasDivergentTotals,
             lastCodexTurnID: delta.lastCodexTurnID,
+            codexTierState: delta.codexTierState,
             sessionId: sessionId,
             forkedFromId: delta.forkedFromId ?? migratedCached.forkedFromId,
             sourceGeneration: currentGeneration,
@@ -1215,12 +1321,24 @@ extension CostUsageScanner {
             : Self.fileDaysOutsideScanWindow(migratedCached?.days ?? [:], range: context.range)
 
         let readSnapshot = try Self.codexReadSnapshot(input: input, checkCancellation: context.checkCancellation)
+        var forkProof: CostUsageFileUsage.CodexForkProof?
         let parsed = try Self.parseCodexFileCancellable(
             fileURL: readSnapshot.url,
             range: context.range,
             through: context.through,
-            inheritedTotalsResolver: context.resources.inheritedResolver.inheritedTotals(for:atOrBefore:),
+            inheritedTotalsResolver: { id, cutoff in
+                let baseline = try context.resources.inheritedResolver.inheritedTotals(for: id, atOrBefore: cutoff)
+                if case let .resolved(totals?) = baseline, let date = Self.dateFromTimestamp(cutoff) {
+                    forkProof = .init(cutoff: date, totals: totals)
+                }
+                return baseline
+            },
             checkCancellation: context.checkCancellation)
+        if parsed.oversizedUsage {
+            guard context.resources.allowUnfinishedFiles, parsed.forkedFromId == nil, parsed.sessionId != nil
+            else { throw CocoaError(.fileReadTooLarge) }
+            state.oversizedFiles.insert(input.metadata.path)
+        }
         context.resources.beforeSnapshotValidation?(input.fileURL)
         let committedPrefixFingerprint = try Self.verifiedCodexSnapshotPrefix(
             snapshot: readSnapshot, input: input, parsedBytes: parsed.parsedBytes,
@@ -1269,6 +1387,39 @@ extension CostUsageScanner {
                 path: input.metadata.path
             )
         }
+        let prior = context.resources.committedFiles[input.metadata.path]
+        let wouldLoseRows = prior.map {
+            $0.sessionId == sessionId
+                && $0.touchesCodexScanWindow(sinceKey: context.range.scanSinceKey, untilKey: context.range.scanUntilKey)
+                && (parsed.days.isEmpty || parsed.rows.count < ($0.codexRows?.count ?? 0)
+                    || (parsed.lastTokenEventEndOffset ?? 0) < ($0.lastTokenEventEndOffset ?? 0))
+        } ?? false
+        let inspectTail = wouldLoseRows || (context.resources.allowUnfinishedFiles
+            && (parsed.lastTokenEventEndOffset ?? 0) < input.metadata.size - 2)
+        if try parsed.oversizedUsage || (inspectTail && Self.hasIncompleteUsageTail(
+               snapshot: readSnapshot, size: input.metadata.size, provider: .codex,
+               through: context.through, checkCancellation: context.checkCancellation)) {
+            // A writer may be replacing the last line of an otherwise
+            // independent session. Retain its confirmed values without
+            // advancing its cursor, and still scan the other sessions.
+            guard context.resources.allowUnfinishedFiles, parsed.forkedFromId == nil,
+                  prior?.forkedFromId == nil
+            else { throw Self.codexChangedDuringScanError(path: input.metadata.path) }
+            state.unfinished[input.metadata.path] = input.metadata
+            if wouldLoseRows, let prior {
+                guard !context.dropDeferredCodexRows, prior.codexInventoryOnly != true,
+                      !Self.cachedCodexFileNeedsPriorityRescan(prior, context: context)
+                else { throw Self.codexChangedDuringScanError(path: input.metadata.path) }
+                cache.files[input.metadata.path] = prior
+                Self.applyFileDays(cache: &cache, fileDays: prior.days, sign: 1)
+                Self.rememberScannedCodexFile(fileURL: input.fileURL, metadata: input.metadata,
+                    sessionId: sessionId, context: context, state: &state)
+                return
+            }
+            if parsed.lastTokenEventEndOffset != nil {
+                state.verifiedPrefixes.insert(input.metadata.path)
+            }
+        }
         Self.mergeFileDays(existing: &usageDays, delta: parsed.days)
         let splitMaps = Self.codexModeSplitMaps(
             rows: parsed.rows,
@@ -1288,6 +1439,7 @@ extension CostUsageScanner {
             lastRawTotalsBaseline: parsed.lastRawTotalsBaseline,
             hasDivergentTotals: parsed.hasDivergentTotals,
             lastCodexTurnID: parsed.lastCodexTurnID,
+            codexTierState: parsed.codexTierState,
             sessionId: sessionId,
             forkedFromId: parsed.forkedFromId,
             sourceGeneration: input.metadata.fileId
@@ -1358,6 +1510,7 @@ extension CostUsageScanner {
                 ? Self.codexTurnIDs(rows: parsed.rows)
                 : Self.mergeCodexTurnIDs(migratedCached?.codexTurnIDs, rows: parsed.rows),
             codexRows: context.dropDeferredCodexRows ? nil : migratedCached?.codexRows)
+        if let forkProof { cache.files[input.metadata.path]?.codexForkProof = forkProof }
         Self.applyFileDays(cache: &cache, fileDays: cache.files[input.metadata.path]?.days ?? [:], sign: 1)
         Self.rememberScannedCodexFile(
             fileURL: input.fileURL,
@@ -1501,6 +1654,7 @@ extension CostUsageScanner {
 
             var dayInput = 0
             var dayOutput = 0
+            var dayUnclassified = 0
             var breakdown: [CostUsageDailyReport.ModelBreakdown] = []
             var dayCost: Double = 0
             var dayCostSeen = false
@@ -1510,8 +1664,10 @@ extension CostUsageScanner {
                 let input = packed[safe: 0] ?? 0
                 let cached = packed[safe: 1] ?? 0
                 let output = packed[safe: 2] ?? 0
-                let totalTokens = input + output
+                let unclassified = packed[safe: 3] ?? 0
+                let totalTokens = input + output + unclassified
 
+                dayUnclassified += unclassified
                 dayInput += input
                 dayOutput += output
 
@@ -1544,13 +1700,14 @@ extension CostUsageScanner {
                 var cost = hasModeSplit ? splitTotalCost : (splitTotalCost
                     ?? cachedBaseCost
                     ?? rowTotalCost
-                    ?? CostUsagePricing.codexCostUSD(
+                    ?? (unclassified > 0 || model == "unknown" ? nil : CostUsagePricing.codexCostUSD(
                         model: model,
                         inputTokens: input,
                         cachedInputTokens: cached,
                         outputTokens: output,
+                        pricingDay: day,
                         modelsDevCatalog: modelsDevCatalog,
-                        modelsDevCacheRoot: modelsDevCacheRoot))
+                        modelsDevCacheRoot: modelsDevCacheRoot)))
                 if !hasModeSplit,
                    let surchargeNanos = prioritySurchargeNanosByDayModel[day]?[model],
                    cachedBaseCost != nil
@@ -1586,7 +1743,7 @@ extension CostUsageScanner {
                 }
             }
 
-            let dayTotal = dayInput + dayOutput
+            let dayTotal = dayInput + dayOutput + dayUnclassified
             let entryCost = dayCostSeen ? dayCost : nil
             entries.append(CostUsageDailyReport.Entry(
                 date: day,

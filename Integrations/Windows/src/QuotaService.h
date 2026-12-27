@@ -18,9 +18,9 @@
 #include <QPointer>
 #include <QProcess>
 #include <QTimer>
+#include <atomic>
+#include <functional>
 #include <memory>
-
-
 
 namespace asb::codexauth {
 class AccountStore;
@@ -46,7 +46,10 @@ public:
     };
 
     // `dataDir`: %APPDATA%\AgentSignalBar; `home`: the user profile.
-    QuotaService(QString dataDir, QString home, QObject *parent = nullptr);
+    using ClaudeReader = std::function<std::optional<asb::quota::ClaudeCredentials>(const QString &, const QString &)>;
+    QuotaService(QString dataDir, QString home, QObject *parent = nullptr,
+                 asb::quota::Http http = asb::quota::blockingHttp,
+                 ClaudeReader reader = asb::quota::readClaudeCredentials);
     ~QuotaService() override;
 
     void start(bool network);
@@ -54,7 +57,7 @@ public:
     void setCodexHome(const QString &codexHomeEnv);
 
     // Codex.
-    const CodexState &codex() const { return m_codex; }
+    CodexState codex(const QString &authFingerprint) const;
     asb::codexauth::AccountStore &accounts() const { return *m_accounts; }
     QString codexAuthPath() const { return m_authPath; }
     bool codexCliFound() const { return !m_codexCli.isEmpty(); }
@@ -63,7 +66,7 @@ public:
     void setCodexSource(const QString &source); // automatic | oauth-api
     void setCookieMode(const QString &mode);    // off | manual
     bool hasCookie() const { return !m_cookie.isEmpty(); }
-    void setCookie(const QString &pasted); // "" clears; invalid input is refused
+    bool setCookie(const QString &pasted); // "" clears; false when validation or storage fails
     void refreshCodex();
     void saveCurrentAccount();
     void switchAccount(const QString &id);
@@ -77,8 +80,7 @@ public:
     void setClaudeSource(const QString &source); // oauth | web | automatic
     void setClaudeOrganization(const QString &uuid);
     bool hasClaudeSession() const { return !m_sessionKey.isEmpty(); }
-    bool setClaudeSession(const QString &pasted); // "" clears; false when invalid
-    bool hasClaudeCredentials() const;
+    bool setClaudeSession(const QString &pasted); // "" clears; false when validation or storage fails
     void refreshClaude();
 
 signals:
@@ -87,16 +89,21 @@ signals:
 private:
     void tick();
     void startCodexFetch();
+    void invalidateCodexResult();
     void codexAccountChanged();
+    std::optional<asb::quota::ClaudeCredentials> readClaudeOAuthCredentials() const;
+    bool syncClaudeOAuthIdentity(const QString &identity);
+    void invalidateClaudeResult(bool keepOrganizations = false);
     void claudeSessionChanged();
-    void startClaudeFetch();
+    void startClaudeFetch(const std::optional<asb::quota::ClaudeCredentials> &credentials);
     QString findCodexCli() const;
-    QString claudeCliVersion();
 
     QString m_dataDir;
     QString m_home;
     QString m_authPath;
     QString m_configPath;
+    asb::quota::Http m_http;
+    ClaudeReader m_claudeReader;
     std::unique_ptr<asb::codexauth::AccountStore> m_accounts;
     QTimer m_timer;
     bool m_started = false;
@@ -104,12 +111,15 @@ private:
     bool m_paused = false;
 
     CodexState m_codex;
+    QString m_codexAuthFingerprint;
     QString m_codexSource = QStringLiteral("automatic");
     QString m_cookieMode = QStringLiteral("off");
     QString m_cookie;
     qint64 m_codexFetchedAtMs = 0;
     bool m_codexPending = false;
-    quint64 m_codexGeneration = 0; // bumped when the account or source changes; older results are dropped
+    // Workers check the generation at each HTTP dispatch, without reading the
+    // QObject or blocking a settings change on a network operation.
+    const std::shared_ptr<std::atomic<quint64>> m_codexGeneration = std::make_shared<std::atomic<quint64>>(0);
     QString m_codexCli;
     QPointer<QProcess> m_login;
     QString m_loginHome;
@@ -120,9 +130,12 @@ private:
     QString m_claudeSource = QStringLiteral("oauth");
     QString m_claudeOrganization;
     QString m_sessionKey;
+    QString m_claudeOAuthIdentity;
+    QHash<QString, qint64> m_claudeRetryByOwner;
+    QString m_lastClaudeLimitOwner;
+    QString claudeWebLimitOwner() const;
     qint64 m_claudeFetchedAtMs = 0;
     bool m_claudePending = false;
-    quint64 m_claudeGeneration = 0; // bumped when the source changes or consent is withdrawn
-    QString m_claudeVersion;
-    bool m_claudeVersionChecked = false;
+    const std::shared_ptr<std::atomic<quint64>> m_claudeGeneration = std::make_shared<std::atomic<quint64>>(0);
+    std::optional<QString> m_claudeVersion;
 };

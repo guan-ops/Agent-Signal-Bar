@@ -233,8 +233,7 @@ public enum CodexDesktopSessionParser {
     }
 
     public static func tokenActivityRecord(from line: String) -> AgentTokenActivityRecord? {
-        guard line.contains("token_count"),
-              line.contains("token_usage"),
+        guard (line.contains("token_count") && line.contains("token_usage")) || line.contains(#"\u"#),
               let data = line.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["type"] as? String) == "event_msg",
@@ -347,15 +346,15 @@ private extension CodexDesktopSessionParser {
         }
 
         guard let info,
-              let contextWindow = numberValue(info["model_context_window"]),
+              let contextWindow = intValue(info["model_context_window"]),
               contextWindow > 0,
               let lastUsage = info["last_token_usage"] as? [String: Any],
-              let inputTokens = numberValue(lastUsage["input_tokens"])
+              let inputTokens = intValue(lastUsage["input_tokens"])
         else {
             return nil
         }
 
-        let usedPercent = min(max(inputTokens / contextWindow * 100, 0), 100)
+        let usedPercent = min(max(Double(inputTokens) / Double(contextWindow) * 100, 0), 100)
         return AgentQuotaStatus(
             remainingPercent: 100 - usedPercent,
             usedPercent: usedPercent,
@@ -411,7 +410,7 @@ private extension CodexDesktopSessionParser {
             remainingPercent: 100 - usedPercent,
             usedPercent: usedPercent,
             windowMinutes: intValue(payload["window_minutes"]),
-            resetsAt: numberValue(payload["resets_at"]).map { Date(timeIntervalSince1970: $0) }
+            resetsAt: intValue(payload["resets_at"]).map { Date(timeIntervalSince1970: TimeInterval($0)) }
         )
     }
 
@@ -605,24 +604,24 @@ private extension CodexDesktopSessionParser {
     }
 
     static func numberValue(_ value: Any?) -> Double? {
+        let number: Double?
         switch value {
-        case let value as Double:
-            return value
-        case let value as Float:
-            return Double(value)
-        case let value as Int:
-            return Double(value)
         case let value as NSNumber:
-            return value.doubleValue
+            guard CFGetTypeID(value) != CFBooleanGetTypeID() else { return nil }
+            number = value.doubleValue
         case let value as String:
-            return Double(value.trimmingCharacters(in: .whitespacesAndNewlines))
+            number = Double(value.trimmingCharacters(in: .whitespacesAndNewlines))
         default:
             return nil
         }
+        return number?.isFinite == true ? number : nil
     }
 
     static func intValue(_ value: Any?) -> Int? {
-        numberValue(value).map { Int($0) }
+        if let number = value as? NSNumber { return AgentTokenUsage.validatedCount(number) }
+        guard let number = numberValue(value), number >= 0, number <= Double(AgentTokenUsage.maxExactJSONCount)
+        else { return nil }
+        return Int(exactly: number)
     }
 
     static func containsAny(_ value: String, tokens: [String]) -> Bool {

@@ -8,6 +8,47 @@ final class CodexUsageDetailsTests: XCTestCase {
     private var today: String { CostUsageScanner.CostUsageDayRange.dayKey(from: now) }
     private let catalog = ModelsDevCatalog(providers: [:])
 
+    func testLocalizedProjectCountsAndRemainingSessions() {
+        let expected: [(AppLanguage, String, String, String)] = [
+            (.zhHans, "1 个会话", "2 个会话", "剩余 1"),
+            (.zhHant, "1 個工作階段", "2 個工作階段", "尚餘 1"),
+            (.english, "1 session", "2 sessions", "1 remaining"),
+            (.japanese, "1 セッション", "2 セッション", "残り 1 件"),
+            (.korean, "세션 1개", "세션 2개", "1개 남음"),
+            (.spanish, "1 sesión", "2 sesiones", "queda 1"),
+            (.french, "1 session", "2 sessions", "1 restante"),
+            (.german, "1 Sitzung", "2 Sitzungen", "noch 1"),
+            (.portuguese, "1 sessão", "2 sessões", "resta 1")
+        ]
+        for (language, one, two, singleRemaining) in expected {
+            XCTAssertEqual(UsageCountText.sessions(1, text: language.localizedText), one)
+            XCTAssertEqual(UsageCountText.sessions(2, text: language.localizedText), two)
+            XCTAssertTrue(UsageCountText.remaining(1, text: language.localizedText).contains(singleRemaining))
+            XCTAssertTrue(UsageCountText.remaining(7, text: language.localizedText).contains("7"))
+            XCTAssertFalse(UsageCountText.sessions(0, text: language.localizedText).contains("%1"))
+        }
+    }
+
+    func testSearchAcceptsDisplayedModelShortIDAndLocalizedUnknownProject() {
+        let session = CodexUsageDetails.Session(
+            id: "ABCD1234-hidden-match-5678WXYZ", projectPath: nil, lastActivity: now,
+            inputTokens: 1, cachedTokens: 0, outputTokens: 1, totalTokens: 2,
+            costUSD: nil, hasUnpricedUsage: true, models: ["gpt-6.2-sol"]
+        )
+        for query in ["GPT-6.2 Sol", "gpt-6.2-sol", "  ABCD1234…5678WXYZ  ", "hidden-match",
+                      session.id, "未识别项目", " \n "] {
+            let filter = UsageDetailsSearch(query, unknownProject: "未识别项目")
+            XCTAssertTrue(filter.matchesSession(session, selectedProject: nil), query)
+            XCTAssertTrue(filter.matchesSession(session, selectedProject: ""), query)
+            XCTAssertFalse(filter.matchesSession(session, selectedProject: "/other"), query)
+        }
+        let path = UsageDetailsSearch(" Orchid\n", unknownProject: "Unknown project")
+        XCTAssertTrue(path.matchesProject("/tmp/Team-A/Orchid"))
+        XCTAssertFalse(path.matchesProject("/tmp/Team-A/Rose"))
+        XCTAssertFalse(path.matchesSession(session, selectedProject: nil))
+        XCTAssertTrue(UsageDetailsSearch("Unknown project", unknownProject: "Unknown project").matchesProject(nil))
+    }
+
     private func usage(_ id: String, tokens: Int = 100) -> CostUsageFileUsage {
         .init(mtimeUnixMs: 0, size: 0, days: [today: ["gpt-5": [tokens, tokens / 2, 20]]],
               sessionId: id, lastTokenEventTimestamp: now,
@@ -95,6 +136,32 @@ final class CodexUsageDetailsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), data)
         try Data(#"{"type":"session_meta","payload":{"id":"fixture","cwd":"relative/path"}}"#.utf8).write(to: file)
         XCTAssertNil(CodexUsageDetails.readProjectPath(file.path, "fixture"))
+        try Data(#"{"type":"session_meta","sessionId":"fixture","payload":{"id":"other","cwd":"/Projects/Other"}}"#.utf8).write(to: file)
+        XCTAssertNil(CodexUsageDetails.readProjectPath(file.path, "fixture"))
+        XCTAssertNil(CodexUsageDetails.readProjectPath(file.path, "other"))
+    }
+
+    func testProjectHeaderAcceptsLongMetadataAndSessionAliasesOnlyUpToTheUsageLimit() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let start = Data(#"{"type":"session_meta","payload":{"note":""#.utf8)
+        let end = Data(#"","session_id":"fixture","cwd":"/Projects/Big"}}"#.utf8)
+        for count in [2049 * 1024, CostUsageScanner.codexMaxLineBytes, CostUsageScanner.codexMaxLineBytes + 1] {
+            let header = start + Data(repeating: 120, count: count - start.count - end.count) + end
+            try (header + Data("\r\nbody".utf8)).write(to: file)
+            let expected = count > CostUsageScanner.codexMaxLineBytes ? nil : "/Projects/Big"
+            XCTAssertEqual(CodexUsageDetails.readProjectPath(file.path, "fixture"), expected)
+            XCTAssertNil(CodexUsageDetails.readProjectPath(file.path, "wrong"))
+        }
+    }
+
+    func testChildProjectBelongsToItsOwnIDWhenSessionIDNamesTheRoot() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let record = #"{"type":"session_meta","payload":{"id":"child","session_id":"parent","cwd":"/Projects/Child"}}"#
+        try Data(record.utf8).write(to: file)
+        XCTAssertEqual(CodexUsageDetails.readProjectPath(file.path, "child"), "/Projects/Child")
+        XCTAssertNil(CodexUsageDetails.readProjectPath(file.path, "parent"))
     }
 
     @MainActor

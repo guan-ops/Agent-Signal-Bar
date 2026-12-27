@@ -35,6 +35,7 @@ Window {
 
     function present() {
         flick.contentY = 0
+        App.checkLocalUsage()
         place()
         show()
         if (!(win.flags & Qt.WindowDoesNotAcceptFocus)) {

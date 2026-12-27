@@ -52,6 +52,12 @@ in parallel. Each job stages its own artifacts. Only the draft job can
 write to Releases. It checks both sets of checksums and all 12 expected files,
 then creates a **draft** and verifies its uploaded filenames.
 
+The macOS ZIP copies source files listed in [the source manifest](../script/release_sources.txt).
+Add new Swift sources, resources, tests, scripts and release notes to that list
+when they belong in the ZIP. Run `python3 -B script/release_sources.py "$staging"`
+with an empty temporary staging directory. Repeat with `--verify` to check for missing
+or unexpected files. CI checks the build inputs before Swift tests.
+
 macOS files
 
 - `AgentSignalBar.zip`

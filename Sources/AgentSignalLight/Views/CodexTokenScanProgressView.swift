@@ -19,7 +19,7 @@ struct CodexTokenScanProgressView: View {
             }
         } else if model.tokenActivityScanProgress?.phase == .complete,
                   let date = model.tokenActivityCompletedAt, model.tokenActivityIssue == nil {
-            Label(model.text("扫描完成 100% · ", "Scan complete 100% · ") + date.formatted(date: .omitted, time: .shortened),
+            Label(model.text("扫描完成 100% · ", "Scan complete 100% · ") + model.localizedTimeString(for: date),
                   systemImage: "checkmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -30,7 +30,7 @@ struct CodexTokenScanProgressView: View {
         switch progress.phase {
         case .discovering: return model.text("正在发现会话文件…", "Discovering session files…")
         case .scanning:
-            return model.text("已检查 \(progress.completedFiles)/\(progress.totalFiles) 个文件", "Checked \(progress.completedFiles)/\(progress.totalFiles) files")
+            return model.formattedText("已检查 %1/%2 个文件", "Checked %1/%2 files", String(progress.completedFiles), String(progress.totalFiles))
         case .validating: return model.text("正在核对并保存结果…", "Validating and saving results…")
         case .complete: return model.text("扫描完成", "Scan complete")
         }

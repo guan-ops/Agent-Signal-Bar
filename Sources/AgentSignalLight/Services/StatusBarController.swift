@@ -11,6 +11,7 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
     private var claudeSupport: ClaudeSupportModel { model.claudeSupport }
     private let usageNavigation = UsageMenuNavigation()
     private var statusItem: NSStatusItem?
+    private let menuLifetime = NativeMenuLifetime()
     private lazy var nativeStatusMenu: NSMenu = {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -33,6 +34,19 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
         self?.showDebugWindow()
     }
 
+    // A dark animation frame can still have different unlit lamp fills. Both the
+    // last-frame comparison and the image cache must distinguish those pixels.
+    struct StatusVisualFrame: Equatable {
+        enum InactiveFill: String { case normal, stale, paused }
+
+        let inactiveFill: InactiveFill
+        let lamps: [Int]
+
+        var cacheKey: String {
+            inactiveFill.rawValue + "|" + lamps.map(String.init).joined(separator: ",")
+        }
+    }
+
     private struct StatusRenderKey: Equatable {
         let length: CGFloat
         let layout: TrafficSignalLayout
@@ -44,7 +58,7 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
         let usesSystemGrayLights: Bool
         let effectCustomization: SignalEffectCustomization
         let statusMenuMode: StatusMenuMode
-        let visualFrame: [Int]
+        let visualFrame: StatusVisualFrame
 
         var cacheKey: String {
             [
@@ -62,7 +76,7 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
                 effectCustomization.alertSpeed.rawValue,
                 effectCustomization.completedEffect.rawValue,
                 statusMenuMode.rawValue,
-                visualFrame.map(String.init).joined(separator: ",")
+                visualFrame.cacheKey
             ].joined(separator: "|")
         }
     }
@@ -77,6 +91,21 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
     }
 
     private func bind() {
+        // The opt-in test file must follow local scans even when the traffic
+        // light is steady and its image does not need another render.
+        if DebugLaunchOptions.statusItemHealthFileURL != nil {
+            Publishers.MergeMany(
+                model.$tokenActivityDays.map { _ in () }.eraseToAnyPublisher(),
+                model.$isTokenActivityLoading.map { _ in () }.eraseToAnyPublisher(),
+                model.$latestAgentTokenUsage.map { _ in () }.eraseToAnyPublisher(),
+                model.$floatingSignalTokenBadgeWindow.map { _ in () }.eraseToAnyPublisher()
+            )
+            .throttle(for: .milliseconds(10), scheduler: DispatchQueue.main, latest: true)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.writeStatusItemHealth() }
+            }
+            .store(in: &cancellables)
+        }
         model.$claudeUsageRevision.sink { [weak self] _ in
             Task { @MainActor in self?.writeStatusItemHealth() }
         }.store(in: &cancellables)
@@ -142,6 +171,17 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
         .store(in: &cancellables)
 
         model.$completedSignalEffect.sink { [weak self] _ in
+            Task { @MainActor in self?.updateStatusItem() }
+        }
+        .store(in: &cancellables)
+
+        Publishers.Merge3(model.$needsReviewSignalEffect, model.$permissionSignalEffect, model.$blockedSignalEffect)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.updateStatusItem() }
+            }
+            .store(in: &cancellables)
+
+        model.$isSignalLightIdleFallbackEnabled.sink { [weak self] _ in
             Task { @MainActor in self?.updateStatusItem() }
         }
         .store(in: &cancellables)
@@ -256,12 +296,14 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
             }
             return
         }
+        // Animation frames change the image, not the menu attached to the status item.
+        let modeChanged = lastRenderKey?.statusMenuMode != renderKey.statusMenuMode
         lastRenderKey = renderKey
         lastTooltip = tooltip
 
         let item = ensureStatusItem()
-        configureStatusItemMode(item)
-        item.length = length
+        if modeChanged { configureStatusItemMode(item) }
+        if item.length != length { item.length = length }
         item.button?.image = cachedStatusImage(
             for: renderKey,
             snapshot: lightSnapshot,
@@ -307,15 +349,20 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
         return image
     }
 
-    private static func visualFrameSignature(
+    static func visualFrameSignature(
         snapshot: SignalSnapshot,
         tick: Int,
         style: TrafficSignalStyle,
         macOSBreathingStrength: MacOSBreathingStrength,
         allLightsOn: Bool,
         effectCustomization: SignalEffectCustomization
-    ) -> [Int] {
-        SignalLampColor.allCases.flatMap { color in
+    ) -> StatusVisualFrame {
+        let fill: StatusVisualFrame.InactiveFill = switch snapshot.aggregate.displayState {
+        case .stale: .stale
+        case .paused: .paused
+        default: .normal
+        }
+        let lamps = SignalLampColor.allCases.flatMap { color -> [Int] in
             let intensity = SignalLampAnimation.intensity(
                 color,
                 signal: snapshot.aggregate,
@@ -340,6 +387,7 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
                 Int((scale * 1_000).rounded())
             ]
         }
+        return StatusVisualFrame(inactiveFill: fill, lamps: lamps)
     }
 
     private func ensureStatusItem() -> NSStatusItem {
@@ -349,7 +397,6 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.behavior = []
-        configureStatusItemMode(item)
         statusItem = item
         return item
     }
@@ -362,20 +409,60 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
             item.button?.target = nil
             item.button?.action = nil
         case .detailed:
-            item.menu = nil
+            if let menu = item.menu {
+                menu.cancelTracking()
+                item.menu = nil
+            }
             item.button?.target = self
             item.button?.action = #selector(togglePopover(_:))
         }
     }
 
+    @MainActor
+    final class NativeMenuLifetime {
+        private enum Phase: Equatable { case idle, preparing, open, pendingRelease(UUID) }
+        private var phase = Phase.idle
+
+        func prepare(_ build: () -> Void) {
+            // Keep the current hosting view and its live bindings throughout tracking.
+            switch phase {
+            case .idle, .pendingRelease: break
+            case .preparing, .open: return
+            }
+            phase = .preparing
+            build()
+            if phase == .preparing { phase = .idle }
+        }
+
+        func willOpen() { phase = .open }
+
+        func didClose(release: @escaping @MainActor () -> Void) {
+            // AppKit forbids structural edits inside menuDidClose. A second open
+            // and close can both happen before this first callback runs.
+            let pending = Phase.pendingRelease(UUID())
+            phase = pending
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.phase == pending else { return }
+                self.phase = .idle
+                release()
+            }
+        }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
-        model.reload()
-        rebuildNativeStatusMenu(menu)
+        menuLifetime.prepare {
+            model.reload()
+            rebuildNativeStatusMenu(menu)
+        }
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        menuLifetime.willOpen()
     }
 
     func menuDidClose(_ menu: NSMenu) {
         // Release the hosting view so its polling task stops while the menu is closed.
-        menu.removeAllItems()
+        menuLifetime.didClose { [weak menu] in menu?.removeAllItems() }
     }
 
     private func rebuildNativeStatusMenu(_ menu: NSMenu) {
@@ -728,6 +815,7 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
 
     private func removeStatusItem() {
         guard let statusItem else { return }
+        statusItem.menu?.cancelTracking()
         closePopover()
         NSStatusBar.system.removeStatusItem(statusItem)
         self.statusItem = nil
@@ -747,6 +835,12 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, NS
             "codex_credit_badge": !model.isClaudeFloatingUsage && model.codexFloatingCredits != nil,
             "codex_credits_remaining": model.latestCodexCredits.map { $0.remaining as Any } ?? NSNull(),
             "floating_usage_tokens": model.floatingUsageTokens(for: model.floatingSignalTokenBadgeWindow).map { $0 as Any } ?? NSNull(),
+            "floating_usage_window": model.floatingSignalTokenBadgeWindow.rawValue,
+            "floating_usage_cost_usd": model.floatingUsageCost(for: model.floatingSignalTokenBadgeWindow).map { $0 as Any } ?? NSNull(),
+            "floating_usage_cost_partial": model.floatingUsageHasUnpricedCost(for: model.floatingSignalTokenBadgeWindow),
+            "floating_usage_loading": model.isFloatingUsageLoading,
+            "application_low_power": model.isLowPowerModeEnabled,
+            "floating_sound_enabled": model.isFloatingSignalSoundEnabled,
             "claude_source": model.claudeSupport.snapshot?.source as Any? ?? NSNull(),
             "claude_badge": model.claudeFloatingBadgeText,
             "claude_window_count": model.claudeSupport.snapshot?.windows.count as Any? ?? NSNull(),

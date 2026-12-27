@@ -52,7 +52,8 @@ ditto --norsrc "$APP_BUNDLE" "$STAGING_ROOT/$APP_NAME.app"
 ln -s /Applications "$STAGING_ROOT/Applications"
 cp "$ROOT_DIR/docs/DMG_README.txt" "$STAGING_ROOT/Read Me.txt"
 
-find "$STAGING_ROOT" -exec xattr -c {} + 2>/dev/null || true
+# xattr follows links by default. The Applications shortcut points outside the staging tree.
+find "$STAGING_ROOT" ! -type l -exec xattr -c {} + 2>/dev/null || true
 plutil -lint "$STAGING_ROOT/$APP_NAME.app/Contents/Info.plist" >/dev/null
 codesign --verify --deep --strict --verbose=2 "$STAGING_ROOT/$APP_NAME.app" >/dev/null 2>&1
 mkdir -p "$(dirname "$DMG_PATH")"

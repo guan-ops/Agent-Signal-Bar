@@ -31,9 +31,11 @@ ColumnLayout {
     // Account and quota: App.quota when live, else the demo account (Codex only).
     readonly property var live: App.liveData && App.quota[root.claude ? "claude" : "codex"] !== undefined
         ? App.quota[root.claude ? "claude" : "codex"] : null
+    // Hidden QML children still evaluate bindings. Claude has no Codex reset-credit object.
+    readonly property var resetCredits: !root.claude && root.live ? root.live.resetCredits || null : null
     readonly property var quotaRows: root.live ? root.live.windows
         : root.claude ? [] : root.account.quotas.map(q => ({ title: q.title, remaining: q.remaining, reset: q.reset,
-                                                            valueText: Theme.t("剩余 ", "") + q.remaining + "%" + Theme.t("", " left") }))
+                                                            valueText: Theme.t("剩余 %1", "%1 left").arg(q.remaining + "%") }))
     AsbGroup {
         spacing: 10
         RowLayout {
@@ -95,18 +97,12 @@ ColumnLayout {
                 detail: modelData.reset
             }
         }
-        RowLayout {
-            visible: !root.claude && (root.live ? root.live.resetCredits.title !== undefined : true)
-            Layout.fillWidth: true
-            AsbText {
-                text: root.live ? (root.live.resetCredits.title ? Theme.t("限额重置额度 · ", "Limit resets · ") + root.live.resetCredits.title : "")
-                                : root.account.resetCredits
-                caption: true
-                secondary: true
-                Layout.fillWidth: true
-            }
-            Icon { name: "clock"; size: 11; color: Theme.secondary }
-            AsbText { text: root.live ? (root.live.resetCredits.detail || "") : root.account.resetCreditsDetail; caption: true; secondary: true }
+        ResetCreditsLine {
+            visible: !root.claude && (root.live ? !!root.resetCredits && !!root.resetCredits.title : true)
+            compact: true
+            title: root.live ? (root.resetCredits && root.resetCredits.title ? Theme.t("限额重置额度 · ", "Limit resets · ") + root.resetCredits.title : "")
+                             : root.account.resetCredits
+            detail: root.live ? (root.resetCredits ? root.resetCredits.detail || "" : "") : root.account.resetCreditsDetail
         }
     }
 
@@ -158,7 +154,7 @@ ColumnLayout {
         RowLayout {
             visible: root.usage !== null
             spacing: 5
-            Icon { name: root.usage && root.usage.ready && !root.usage.scanning ? "check" : "refresh"; size: 11; color: Theme.secondary }
+            Icon { name: root.usage && root.usage.ready && !root.usage.readFailed && !root.usage.scanning ? "check" : "refresh"; size: 11; color: Theme.secondary }
             AsbText { text: root.usage ? root.usage.scan : ""; caption: true; secondary: true }
         }
     }

@@ -81,8 +81,10 @@ struct ClaudeUsageSnapshot: Sendable {
                   number.doubleValue.isFinite, number.doubleValue >= 0 else { return nil }
             return number.doubleValue / 100
         }
-        let currency = (extra?["currency"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        return (amount("used_credits"), amount("monthly_limit"), currency?.isEmpty == false ? currency! : "USD")
+        let used = amount("used_credits"), limit = amount("monthly_limit")
+        // A ratio can still be calculated without inventing a billing currency.
+        let currency = ClaudeValue.currency(extra?["currency"]) ?? (used == nil && limit == nil ? "USD" : "")
+        return (used, limit, currency)
     }
 
     static func date(_ value: Any?) -> Date? {

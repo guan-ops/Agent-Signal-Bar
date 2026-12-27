@@ -55,6 +55,7 @@ struct MenuTokenHistoryChart: View {
                         .accessibilityLabel(detail(day))
                 }
             }
+            .modifier(TokenChartNavigation(days: history.map(\.day), selection: $hoveredDay))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(model.text("近 30 天 Token 柱状图", "30-day token bar chart"))
             HStack {

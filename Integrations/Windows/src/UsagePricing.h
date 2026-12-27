@@ -3,13 +3,11 @@
 //
 // Codex: the official OpenAI rates for the newest models win; otherwise the models.dev catalog
 // (with the bundled long-context tier when the catalog has none); otherwise the bundled table.
-// Claude: dated historical long-context rates for opus/sonnet 4.6, then models.dev, then the
-// bundled table. Long-context rates apply per request above the threshold (272K input tokens for
-// Codex, 200K input + cache tokens for Claude).
+// Claude: the official Claude 5 rates and dated Opus/Sonnet 4.6 rules win. Other models use
+// models.dev then bundled pricing. Each request is priced separately, including cache reads/writes.
+// A Fast request without a known Fast rate has no USD estimate.
 //
-// The models.dev catalog (https://models.dev/api.json, USD per 1M tokens) is optional: the app
-// fetches it at most once a day and caches it; without it only the bundled models are priced.
-// Not ported: Codex priority ("fast") turn pricing, which needs Codex's trace database.
+// The models.dev catalog (https://models.dev/api.json, USD per 1M tokens) is optional.
 #pragma once
 
 #include <QByteArray>
@@ -57,12 +55,17 @@ QStringList modelsDevCandidates(const QString &raw);
 QString normalizeCodexModel(const QString &raw);
 QString normalizeClaudeModel(const QString &raw);
 
+// pricingDay is the local yyyy-MM-dd report key. An empty key uses current rates.
 std::optional<double> codexCostUSD(const QString &model, qint64 input, qint64 cached, qint64 output,
-                                   const ModelsDevCatalog *catalog = nullptr);
+                                   const ModelsDevCatalog *catalog = nullptr, const QString &pricingDay = {});
+std::optional<double> codexPriorityCostUSD(const QString &model, qint64 input, qint64 cached, qint64 output,
+                                           const QString &pricingDay = {});
+std::optional<double> codexUltrafastCostUSD(const QString &model, qint64 input, qint64 cached, qint64 output,
+                                            std::optional<qint64> pricingDateMs = {});
 // `pricingDateMs`: the request time, which picks the historical long-context rates.
 std::optional<double> claudeCostUSD(const QString &model, qint64 input, qint64 cacheRead, qint64 cacheCreation,
                                     qint64 cacheCreation1h, qint64 output, std::optional<qint64> pricingDateMs = {},
-                                    const ModelsDevCatalog *catalog = nullptr);
+                                    const ModelsDevCatalog *catalog = nullptr, bool isFast = false);
 
 // CodexModelPresentation: display name, chart order and colour ("" for no colour).
 struct ModelPresentation {

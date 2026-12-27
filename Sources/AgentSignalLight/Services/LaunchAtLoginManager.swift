@@ -9,6 +9,7 @@ struct LaunchAtLoginManager: Sendable {
     let appURL: URL
     let launchAgentDirectory: URL
     let stateDirectoryURL: URL
+    private let launchctlURL: URL
     private let securesStateDirectory: Bool
 
     init(
@@ -16,11 +17,13 @@ struct LaunchAtLoginManager: Sendable {
         appURL: URL = Bundle.main.bundleURL,
         launchAgentDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents", isDirectory: true),
-        stateDirectoryURL: URL? = nil
+        stateDirectoryURL: URL? = nil,
+        launchctlURL: URL = URL(fileURLWithPath: "/bin/launchctl")
     ) {
         let environment = ProcessInfo.processInfo.environment
         self.label = label
         self.appURL = appURL
+        self.launchctlURL = launchctlURL
         self.launchAgentDirectory = launchAgentDirectory
         self.stateDirectoryURL = stateDirectoryURL
             ?? SignalStateStore.defaultStateDirectoryURL(environment: environment)
@@ -74,8 +77,12 @@ struct LaunchAtLoginManager: Sendable {
     private func uninstall() throws {
         guard canRegister else { throw LaunchAtLoginError.notAnAppBundle(appURL) }
 
-        try? runLaunchctl(arguments: ["bootout", "gui/\(getuid())", plistURL.path], allowsFailure: true)
-        try? FileManager.default.removeItem(at: plistURL)
+        // Address the service by label so an already missing plist is not a false success.
+        // Keep the plist on a failed bootout, otherwise isEnabled would mask the loaded job.
+        try runLaunchctl(arguments: ["bootout", "gui/\(getuid())/\(label)"], allowMissingJob: true)
+        if Darwin.unlink(plistURL.path) != 0 && errno != ENOENT {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: plistURL.path])
+        }
     }
 
     private func launchAgentPlistData() throws -> Data {
@@ -209,7 +216,7 @@ struct LaunchAtLoginManager: Sendable {
 
     private func launchctlPrintSucceeds() -> Bool {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.executableURL = launchctlURL
         process.arguments = ["print", "gui/\(getuid())/\(label)"]
 
         if let nullHandle = FileHandle(forWritingAtPath: "/dev/null") {
@@ -236,9 +243,9 @@ struct LaunchAtLoginManager: Sendable {
         return process.terminationStatus == 0
     }
 
-    private func runLaunchctl(arguments: [String], allowsFailure: Bool = false) throws {
+    private func runLaunchctl(arguments: [String], allowsFailure: Bool = false, allowMissingJob: Bool = false) throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.executableURL = launchctlURL
         process.arguments = arguments
 
         let errorPipe = Pipe()
@@ -256,9 +263,12 @@ struct LaunchAtLoginManager: Sendable {
         }
 
         if process.terminationStatus != 0 && !allowsFailure {
+            if allowMissingJob, process.terminationReason == .exit, process.terminationStatus == ESRCH,
+               !launchctlPrintSucceeds() { return }
             let data = errorPipe.fileHandleForReading.readDataToEndOfFile()
             let message = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw LaunchAtLoginError.launchctlFailed(message ?? "launchctl failed")
+            throw LaunchAtLoginError.launchctlFailed(message.flatMap { $0.isEmpty ? nil : $0 }
+                ?? "launchctl \(arguments.first ?? "") failed (\(process.terminationStatus))")
         }
     }
 }

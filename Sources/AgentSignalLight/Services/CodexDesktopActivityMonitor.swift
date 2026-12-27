@@ -12,6 +12,9 @@ struct CodexDesktopActivityPollResult: Sendable {
     var connection = CodexConnectionHealth()
     var activities: [CodexDesktopActivity] = []
     var quotaUpdates: [CodexDesktopQuotaUpdate] = []
+    // Reading an existing log from the beginning replays cumulative counters.
+    // Only a history scan can distinguish replaced bytes from new spending.
+    var rewrittenTokenSources: Set<String> = []
 }
 
 final class CodexDesktopActivityMonitor: @unchecked Sendable {
@@ -82,6 +85,10 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
     private var forcedAgentsBySessionID: [String: String] = [:]
     private var completedAtBySessionID: [String: Date] = [:]
     private var cachedRecentFiles: [SessionFile] = []
+    private var pendingFiles: ArraySlice<URL> = []
+    private var pendingPaths = Set<String>()
+    private var startupBoundaries: [String: CostUsageScanner.CodexFileMetadata] = [:]
+    private var servePending = true
     private var lastFullScanAt: Date?
     private var lastVSCodeHintScanAt: Date?
     private var hasPrimedExistingFiles = false
@@ -154,6 +161,10 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
         forcedAgentsBySessionID.removeAll()
         completedAtBySessionID.removeAll()
         cachedRecentFiles.removeAll()
+        pendingFiles = []
+        pendingPaths.removeAll()
+        startupBoundaries.removeAll()
+        servePending = true
         lastFullScanAt = nil
         lastVSCodeHintScanAt = nil
         hasPrimedExistingFiles = false
@@ -167,7 +178,21 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
         stateLock.lock()
         defer { stateLock.unlock() }
 
-        let files = recentSessionFiles(now: now)
+        var files = recentSessionFiles(now: now)
+        if hasPrimedExistingFiles, !pendingFiles.isEmpty {
+            if servePending {
+                let batch = pendingFiles.prefix(recentFileLimit)
+                pendingFiles.removeFirst(batch.count)
+                if pendingFiles.isEmpty { pendingFiles = [] }
+                let paths = Set(batch.map(\.path))
+                pendingPaths.subtract(paths)
+                let deferred = batch.compactMap { url in
+                    files.first(where: { $0.path == url.path }) ?? sessionFile(for: url)
+                }
+                files = Array((deferred + files.filter { !paths.contains($0.path) }).prefix(recentFileLimit))
+            }
+            servePending.toggle()
+        } else { servePending = true }
         var connection = CodexConnectionHealth(roots: sessionRootURLs.map(\.path), recentFiles: files.count)
         for root in sessionRootURLs {
             var directory: ObjCBool = false
@@ -191,7 +216,15 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
         var result = CodexDesktopActivityPollResult(connection: connection)
 
         for file in files {
-            let lines = readNewLines(from: file, now: now)
+            var lines = readNewLines(from: file, now: now, rewrittenSources: &result.rewrittenTokenSources)
+            if cursorsByPath[file.path] != nil, let boundary = startupBoundaries.removeValue(forKey: file.path),
+               file.generation == boundary.fileId, file.size >= boundary.size,
+               file.size > boundary.size || file.statFingerprint == boundary.statFingerprint {
+                let old = lines.prefix { $0.endOffset <= boundary.size }
+                let history = parsedActivityPollResult(from: Array(old), file: file)
+                rememberCompletionState(from: history.activities, now: now)
+                lines.removeFirst(old.count)
+            }
             let fileResult = parsedActivityPollResult(from: lines, file: file)
             result.activities.append(contentsOf: fileResult.activities)
             result.quotaUpdates.append(contentsOf: fileResult.quotaUpdates)
@@ -202,6 +235,7 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
     }
 
     private func recentSessionFiles(now: Date) -> [SessionFile] {
+        guard recentFileLimit > 0 else { return [] }
         refreshExternalSessionSourceHints(now: now)
 
         if let lastFullScanAt, now.timeIntervalSince(lastFullScanAt) < fullScanInterval {
@@ -210,7 +244,7 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
         }
 
         let previousFiles = cachedRecentFiles
-        let scannedFiles = scanRecentSessionFiles()
+        let scannedFiles = scanRecentSessionFiles(now: now)
         let scannedPaths = Set(scannedFiles.map(\.path))
         let transientFallbacks = previousFiles.filter { file in
             !scannedPaths.contains(file.path) && isExistingRegularFile(atPath: file.path)
@@ -279,7 +313,7 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
         return (attributes[.type] as? FileAttributeType) == .typeRegular
     }
 
-    private func scanRecentSessionFiles() -> [SessionFile] {
+    private func scanRecentSessionFiles(now: Date) -> [SessionFile] {
         struct Candidate {
             let url: URL
             let metadata: CostUsageScanner.CodexFileMetadata
@@ -336,7 +370,18 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
 
         var files: [SessionFile] = []
         for candidate in candidates.sorted(by: { $0.activityAt > $1.activityAt }) {
-            guard files.count < recentFileLimit else { break }
+            if files.count >= recentFileLimit {
+                if now.timeIntervalSince(candidate.activityAt) > initialLookbackSeconds { break }
+                let path = candidate.url.path
+                if let cursor = cursorsByPath[path], cursor.generation == candidate.metadata.fileId,
+                   cursor.statFingerprint == candidate.metadata.statFingerprint,
+                   cursor.changeTimeNanoseconds == candidate.metadata.changeTimeNanoseconds { continue }
+                if pendingPaths.insert(path).inserted {
+                    pendingFiles.append(candidate.url)
+                    if !hasPrimedExistingFiles && !replaysInitialHistory { startupBoundaries[path] = candidate.metadata }
+                }
+                continue
+            }
             if let file = sessionFile(
                 for: candidate.url,
                 expectedMetadata: candidate.metadata
@@ -755,7 +800,7 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
         return result
     }
 
-    private func readNewLines(from file: SessionFile, now: Date) -> [DecodedLine] {
+    private func readNewLines(from file: SessionFile, now: Date, rewrittenSources: inout Set<String>) -> [DecodedLine] {
         let previousCursor = cursorsByPath[file.path]
         var previousOffset: UInt64?
         if let previousCursor, previousCursor.generation == file.generation {
@@ -808,6 +853,9 @@ final class CodexDesktopActivityMonitor: @unchecked Sendable {
             startOffset = previousOffset
             shouldDropLeadingPartialLine = false
         } else {
+            if let previousCursor, previousCursor.offset > 0 {
+                rewrittenSources.insert(Self.normalizedPath(file.path))
+            }
             guard now.timeIntervalSince(file.activityAt) <= initialLookbackSeconds else {
                 cursorsByPath[file.path] = FileCursor(
                     generation: file.generation,

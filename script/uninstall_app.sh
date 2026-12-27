@@ -200,7 +200,8 @@ if [[ "$REMOVE_HOOKS" -eq 1 ]]; then
         --install
     fi
   else
-    echo "No hook installer found; skipping hook removal." >&2
+    echo "Cannot remove hooks without the hook installer. App left in place." >&2
+    exit 1
   fi
 fi
 

@@ -159,7 +159,7 @@ public final class SignalStateStore: @unchecked Sendable {
         let container = try decoder.singleValueContainer()
 
         if let string = try? container.decode(String.self) {
-            if let date = date(fromISO8601String: string) {
+            if let date = stateDateParser.parse(string) {
                 return date
             }
             throw DecodingError.dataCorruptedError(
@@ -178,17 +178,35 @@ public final class SignalStateStore: @unchecked Sendable {
         )
     }
 
-    private static func date(fromISO8601String value: String) -> Date? {
-        let fractionalFormatter = ISO8601DateFormatter()
-        fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractionalFormatter.date(from: value) {
-            return date
+    // Foundation date formatters are mutable. Keep a single pair private and
+    // serialize their use, including callers outside the state-file lock.
+    private final class StateDateParser: @unchecked Sendable {
+        private let lock = NSLock()
+        private let fractional = ISO8601DateFormatter()
+        private let whole = ISO8601DateFormatter()
+        private var recent: [String: Date] = [:]
+
+        init() {
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            whole.formatOptions = [.withInternetDateTime]
         }
 
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
+        func parse(_ value: String) -> Date? {
+            lock.withLock {
+                // The same session and event timestamps recur across snapshots.
+                let short = value.utf8.count <= 40
+                if short, let cached = recent[value] { return cached }
+                let parsed = fractional.date(from: value) ?? whole.date(from: value)
+                if short, let parsed {
+                    if recent.count >= 128 { recent.removeAll(keepingCapacity: true) }
+                    recent[value] = parsed
+                }
+                return parsed
+            }
+        }
     }
+
+    private static let stateDateParser = StateDateParser()
 
     public func readSnapshot() -> SignalSnapshot {
         do {
@@ -200,7 +218,8 @@ public final class SignalStateStore: @unchecked Sendable {
                 aggregate: .stale,
                 sessions: [],
                 stateFileURL: stateFileURL,
-                updatedAt: nil
+                updatedAt: nil,
+                stateReadFailed: true
             )
         }
     }
@@ -270,13 +289,15 @@ public final class SignalStateStore: @unchecked Sendable {
             }
             let eventDate = updatedAt
             // Keep the public ID for unambiguous hooks, but never take over another source's ID.
-            var resolvedID = sessionID
+            let inputID = sessionID
+            var resolvedID = inputID
             if isolateSource, let agent, !agent.isEmpty {
-                let scoped = agent + ":" + sessionID
-                if document.sessions[scoped]?.agent == agent
-                    || document.sessions[sessionID].map({ $0.agent != agent }) == true {
-                    resolvedID = scoped
-                    while let owner = document.sessions[resolvedID], owner.agent != agent {
+                if let previous = document.sessions.first(where: { key, record in
+                    record.agent == agent && (record.originalSessionID ?? key) == inputID
+                }) {
+                    resolvedID = previous.key
+                } else {
+                    while document.sessions[resolvedID] != nil {
                         resolvedID = agent + ":" + resolvedID
                     }
                 }
@@ -310,6 +331,19 @@ public final class SignalStateStore: @unchecked Sendable {
                 updatedAt: eventDate
             )
 
+            func newRecord(_ signal: AgentSignal) -> SessionRecord {
+                var record = SessionRecord(
+                    agent: agent ?? existingBeforePrune?.agent,
+                    signal: signal,
+                    lastEvent: lastEvent,
+                    updatedAt: eventDate,
+                    quota: existingBeforePrune?.quota
+                )
+                record.quotaTimestamp = existingBeforePrune?.quotaTimestamp
+                if let quota { record.updateQuotaIfCurrent(quota) }
+                return record
+            }
+
             switch signal {
             case .off, .pause, .paused:
                 document.sessions.removeAll()
@@ -331,39 +365,31 @@ public final class SignalStateStore: @unchecked Sendable {
                     document.aggregate = .idle
                 }
             case .idle, .sessionStart:
-                document.sessions[sessionID] = SessionRecord(
-                    agent: agent ?? existingBeforePrune?.agent,
-                    signal: .idle,
-                    lastEvent: lastEvent,
-                    updatedAt: eventDate,
-                    quota: quota ?? existingBeforePrune?.quota
-                )
+                document.sessions[sessionID] = newRecord(.idle)
             case .done:
                 if document.sessions[sessionID]?.signal.preserveAgainstCompletedSignal != true {
-                    document.sessions[sessionID] = SessionRecord(
-                        agent: agent ?? existingBeforePrune?.agent,
-                        signal: signal,
-                        lastEvent: lastEvent,
-                        updatedAt: eventDate,
-                        quota: quota ?? existingBeforePrune?.quota
-                    )
+                    document.sessions[sessionID] = newRecord(signal)
                 }
             default:
                 // Claude Code sends SubagentStop a second or so after Stop at the end of
                 // every turn. It is not new work, so keep Done and its own expiry window.
-                let isLateSubagentStop = signal == .subagentStop
-                    && document.sessions[sessionID]?.signal.displayState == .completed
-                if !shouldHoldCurrentAlert && !isLateSubagentStop {
-                    document.sessions[sessionID] = SessionRecord(
-                        agent: agent ?? existingBeforePrune?.agent,
-                        signal: signal,
-                        lastEvent: lastEvent,
-                        updatedAt: eventDate,
-                        quota: quota ?? existingBeforePrune?.quota
-                    )
+                let isLateSubagentStop = signal == .subagentStop && (
+                    existingBeforePrune?.signal.displayState == .completed
+                    || (existingBeforePrune == nil && lastTurnCompleted(sessionID, in: document))
+                )
+                if isLateSubagentStop {
+                    updateAggregateAfterPruning(in: &document, pruneResult: pruneResult)
+                } else if !shouldHoldCurrentAlert {
+                    document.sessions[sessionID] = newRecord(signal)
                 }
             }
 
+            if let record = document.sessions[sessionID] {
+                let original = isolateSource && sessionID != inputID ? inputID : existingBeforePrune?.originalSessionID
+                if record.agent == agent || agent == nil {
+                    document.sessions[sessionID]?.originalSessionID = original
+                }
+            }
             if signal.displayState != .paused {
                 document.aggregate = document.aggregateSignal()
             }
@@ -390,6 +416,7 @@ public final class SignalStateStore: @unchecked Sendable {
                 return document.snapshot(stateFileURL: stateFileURL)
             }
             document.sessions[sessionID]?.quota = nil
+            document.sessions[sessionID]?.quotaTimestamp = nil
             try writeDocument(document)
             return document.snapshot(stateFileURL: stateFileURL)
         }
@@ -404,11 +431,24 @@ public final class SignalStateStore: @unchecked Sendable {
         try withStateLock {
             let now = Date()
             var document = try readDocument()
+            let sessionCount = document.sessions.count
             let pruneResult = pruneRuntimeSessions(in: &document, now: now)
 
             if var record = document.sessions[sessionID] {
-                record.quota = quota
-                record.updatedAt = max(record.updatedAt, updatedAt)
+                guard record.updateQuotaIfCurrent(quota) else {
+                    updateAggregateAfterPruning(in: &document, pruneResult: pruneResult)
+                    if sessionCount != document.sessions.count {
+                        document.updatedAt = now
+                        try writeDocument(document)
+                    }
+                    return document.snapshot(stateFileURL: stateFileURL)
+                }
+                // Usage can refresh a working session, but cannot restart an alert or completion timer.
+                if record.signal.displayState == .ready ||
+                    (record.signal.displayState == .active && record.signal != .subagentStop) {
+                    if record.signalTimestamp == nil { record.signalTimestamp = record.updatedAt.timeIntervalSince1970 }
+                    record.updatedAt = max(record.updatedAt, updatedAt)
+                }
                 if record.agent == nil {
                     record.agent = agent
                 }
@@ -497,7 +537,7 @@ private extension SignalStateStore {
     }
 
     func readSnapshotLocked(persistingRuntimeChanges: Bool) throws -> SignalSnapshot {
-        var document = try readDocument()
+        var document = try readDocument(recoverCorrupt: false)
         let originalDocument = document
         let now = Date()
         prepareSnapshotDocument(&document, now: now)
@@ -532,8 +572,23 @@ private extension SignalStateStore {
         updatedAt eventDate: Date
     ) -> Bool {
         guard let existing else { return false }
+        // An idle placeholder created by applySessionQuota has no previous signal to order against.
+        if existing.signal == .idle && existing.lastEvent == "DesktopQuota" { return false }
         let last = existing.signalTimestamp ?? existing.updatedAt.timeIntervalSince1970
         return last <= Date().timeIntervalSince1970 + 60 && last > eventDate.timeIntervalSince1970
+    }
+
+    // A previous read may already have pruned the short-lived completion record.
+    func lastTurnCompleted(_ id: String, in document: SignalStateDocument) -> Bool {
+        for event in document.events.reversed() {
+            if event.sessionID == "manual" && event.event == "ManualSet" { return false }
+            guard event.sessionID == id else { continue }
+            switch event.signal {
+            case .subagentStop, .sessionEnd, .turnEnd: continue
+            default: return event.signal.displayState == .completed
+            }
+        }
+        return false
     }
 
     func shouldIgnoreCompletedSessionReplay(
@@ -571,7 +626,8 @@ private extension SignalStateStore {
             return false
         }
 
-        return eventDate.timeIntervalSince(existing.updatedAt) <= Self.transientAlertHoldWindow
+        let alertTime = existing.signalTimestamp ?? existing.updatedAt.timeIntervalSince1970
+        return eventDate.timeIntervalSince1970 - alertTime <= Self.transientAlertHoldWindow
     }
 
     func isTransientAlert(_ displayState: DisplayState) -> Bool {
@@ -669,7 +725,7 @@ private extension SignalStateStore {
         document.events = compactedEvents
     }
 
-    func readDocument() throws -> SignalStateDocument {
+    func readDocument(recoverCorrupt: Bool = true) throws -> SignalStateDocument {
         guard let data = try readSecureStateDataIfPresent() else {
             return SignalStateDocument()
         }
@@ -677,6 +733,7 @@ private extension SignalStateStore {
         do {
             return try decoder.decode(SignalStateDocument.self, from: data)
         } catch {
+            if !recoverCorrupt { throw error }
             return SignalStateDocument(aggregate: .stale, updatedAt: Date())
         }
     }

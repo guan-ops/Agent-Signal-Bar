@@ -114,13 +114,12 @@ Window {
                     text: win.askPermission
                         ? Theme.t("要让 Agent Signal Bar 自动检查更新吗？你也可以随时在 设置 → 关于 中手动检查。",
                                   "Should Agent Signal Bar automatically check for updates? You can always check manually in Settings → About.")
-                        : win.stage === "upToDate" ? Theme.t("Agent Signal Bar " + App.version + " 是目前的最新版本。",
-                                                             "Agent Signal Bar " + App.version + " is currently the newest version available.")
-                        : win.stage === "available" ? Theme.t("Agent Signal Bar " + (win.u.latest || "") + " 现已推出，你的版本是 " + App.version + "。要现在下载吗？",
-                                                              "Agent Signal Bar " + (win.u.latest || "") + " is now available—you have " + App.version + ". Would you like to download it now?")
+                        : win.stage === "upToDate" ? Theme.t("Agent Signal Bar %1 已是最新版本。", "Agent Signal Bar %1 is the newest version available.").arg(App.version)
+                        : win.stage === "available" ? Theme.t("Agent Signal Bar %1 已发布，当前版本为 %2。现在下载吗？",
+                                                              "Agent Signal Bar %1 is now available. You have %2. Download now?").arg(win.u.latest || "").arg(App.version)
                         : win.stage === "downloading" ? (win.u.progressText || "")
-                        : win.stage === "ready" ? Theme.t("版本 " + (win.u.latest || "") + " 已下载并验证签名。安装后会重新启动 Agent Signal Bar。",
-                                                          "Version " + (win.u.latest || "") + " is downloaded and its signature verified. Agent Signal Bar relaunches after installing.")
+                        : win.stage === "ready" ? Theme.t("版本 %1 已下载并验证签名，安装后将重新打开 Agent Signal Bar。",
+                                                          "Version %1 has been downloaded and verified. Agent Signal Bar will reopen after installation.").arg(win.u.latest || "")
                         : win.stage === "installing" ? Theme.t("Agent Signal Bar 会退出，安装完成后重新启动。", "Agent Signal Bar quits now and relaunches when the installer is done.")
                         : win.stage === "failed" ? (win.u.error || "")
                         : (win.u.message || "")

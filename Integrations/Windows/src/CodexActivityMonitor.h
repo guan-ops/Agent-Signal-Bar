@@ -4,7 +4,7 @@
 //
 // Kept from the Swift monitor: no replay of existing history on the first poll (it only
 // primes cursors and completion state), complete-line cursors, a 512 KiB initial tail,
-// the 8-file limit, a full directory rescan every 10 s, the 30 min / 15 s acceptance
+// batches of up to 8 files rotating through active sessions, a full directory rescan every 10 s, the 30 min / 15 s acceptance
 // windows and the completion-replay filters.
 // Simplified: the inode/ctime/descriptor fingerprints are replaced by birth time + size +
 // mtime and a check of the first 4 KiB already consumed; token observations and VS Code log
@@ -15,6 +15,7 @@
 
 #include <QHash>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
@@ -94,11 +95,12 @@ private:
     };
     struct Line {
         QByteArray bytes;
+        qint64 endOffset;
     };
 
-    PollResult pollFiles(qint64 now);
+    PollResult pollFiles(qint64 now, const QList<SessionFile> &files);
     QList<SessionFile> recentFiles(qint64 now);
-    QList<SessionFile> scanFiles();
+    QList<SessionFile> scanFiles(qint64 now);
     std::optional<SessionFile> stat(const QString &path, const QString &forcedAgent) const;
     QList<Line> readNewLines(const SessionFile &file, qint64 now);
     QList<Line> readInitialTail(const SessionFile &file);
@@ -122,6 +124,10 @@ private:
     QHash<QString, QString> m_confirmedSessionIDs;
     QHash<QString, qint64> m_completedAt; // by session ID
     QList<SessionFile> m_cachedFiles;
+    QList<SessionFile> m_pendingFiles;
+    QSet<QString> m_pendingPaths;
+    QHash<QString, SessionFile> m_startupBoundaries;
+    bool m_servePending = true;
     std::optional<qint64> m_lastFullScan;
     bool m_primed = false;
     QStringList m_scanErrors;

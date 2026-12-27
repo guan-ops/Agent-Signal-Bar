@@ -88,15 +88,25 @@ actor ClaudeWebUsageService {
             }
         }
         if let root = values.1.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
-           ClaudeValue.bool(root["is_enabled"]) == true {
-            result.extraUsed = ClaudeValue.number(root["used_credits"]).map { $0 / 100 }
-            result.extraLimit = ClaudeValue.number(root["monthly_credit_limit"]).map { $0 / 100 }
-            result.extraCurrency = ClaudeValue.text(root["currency"])?.uppercased() ?? initial.extraCurrency
+           root["error"] == nil, let enabled = ClaudeValue.bool(root["is_enabled"]) {
+            // Each response owns both the amounts and their unit. Never combine them across requests.
+            if !enabled {
+                result.extraUsed = nil
+                result.extraLimit = nil
+            } else if let currency = ClaudeValue.currency(root["currency"]) {
+                let used = ClaudeValue.number(root["used_credits"]).map { $0 / 100 }
+                let limit = ClaudeValue.number(root["monthly_credit_limit"]).map { $0 / 100 }
+                if used != nil || limit != nil {
+                    result.extraUsed = used
+                    result.extraLimit = limit
+                    result.extraCurrency = currency
+                }
+            }
         }
         if let root = values.2.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
-           let amount = ClaudeValue.number(root["amount"]), let currency = ClaudeValue.text(root["currency"]) {
+           root["error"] == nil, let amount = ClaudeValue.number(root["amount"]), let currency = ClaudeValue.currency(root["currency"]) {
             result.prepaidBalance = amount / 100
-            result.prepaidCurrency = currency.uppercased()
+            result.prepaidCurrency = currency
         }
         result.subscription = values.3.flatMap { try? JSONSerialization.jsonObject(with: $0) }.flatMap(ClaudeSubscriptionDates.parse)
         return result
